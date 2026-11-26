@@ -4,12 +4,10 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
-import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-ROOT = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
-        else Path(__file__).resolve().parent.parent)
+ROOT = Path(__file__).resolve().parent.parent
 ENV_FILE = ROOT / ".env"
 
 VALID_KEY_PREFIXES = ("ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-")

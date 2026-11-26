@@ -9,13 +9,9 @@ import subprocess
 import sys
 import threading
 import traceback
-import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
 from pathlib import Path
 
-FROZEN = bool(getattr(sys, "frozen", False))
-# Next to the .exe when packaged, next to main.py otherwise.
-APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
+APP_DIR = Path(__file__).resolve().parent
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -44,10 +40,14 @@ def _crash_hook(exc_type, exc, tb):
 
 sys.excepthook = _crash_hook
 
+# Imported after the crash hook so a missing tkinter shows an error dialog even without a console.
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+
 from provisioning.config import (load_settings, write_inventory, load_env, ensure_env_file,
                                  update_env_file, validate_values, ENV_FIELDS, ENV_DEFAULTS)
 from provisioning import ssh_test, theme
-from provisioning.usb import detect_usb_disks, safe_disk_label
+from provisioning.usb import detect_usb_disks, safe_disk_label, eject_disk
 from provisioning.cloudinit import write_cloud_init
 from provisioning.flasher import find_imager, flash_image
 from provisioning.profile import ensure_profile, load_lists
@@ -267,6 +267,7 @@ class ProvisionerApp(tk.Tk):
                                          values=self.device_names, state="readonly", width=12)
         self.assign_combo.pack(side="left", padx=8)
         ttk.Button(assign_row, text="Assign", command=self.assign_selected).pack(side="left")
+        ttk.Button(assign_row, text="Eject selected", command=self.eject_selected).pack(side="left", padx=(16, 0))
         ttk.Button(assign_row, text="Flash selected", command=self.flash_selected, style="Danger.TButton").pack(side="right")
         ttk.Button(assign_row, text="Flash all assigned", command=self.flash_all, style="Danger.TButton").pack(side="right", padx=8)
 
@@ -778,6 +779,38 @@ class ProvisionerApp(tk.Tk):
         disks = [d for d in self.disks if d.get("assigned")]
         self._flash(disks)
 
+    def eject_selected(self):
+        """Safely remove the selected USB drives: flush writes and ask Windows to eject them."""
+        if self.flashing:
+            messagebox.showinfo("Busy", "Wait until flashing has finished.")
+            return
+        selected = self.tree.selection()
+        disks = [d for d in self.disks if str(d["number"]) in selected]
+        if not disks:
+            messagebox.showinfo("Select a drive", "Select one or more drives to eject first.")
+            return
+        system = [d for d in disks if d["blocked_reason"].startswith("Windows")]
+        if system:
+            messagebox.showerror("Not allowed", "PhysicalDrive" + ", PhysicalDrive".join(
+                str(d["number"]) for d in system) + " is a Windows system/boot disk and cannot be ejected here.")
+            return
+        summary = "\n".join(f"PhysicalDrive{d['number']} - {d['model']} ({d['size_label']})" for d in disks)
+        if not messagebox.askyesno("Eject drives", "Safely remove these drives?\n\n" + summary):
+            return
+        threading.Thread(target=self._eject_worker, args=([d["number"] for d in disks],), daemon=True).start()
+
+    def _eject_worker(self, numbers):
+        self.events.put(("status", "Ejecting..."))
+        results = []
+        for number in numbers:
+            ok, message = eject_disk(number)
+            line = f"PhysicalDrive{number}: {message}"
+            self.events.put(("log", ("EJECTED: " if ok else "EJECT FAILED: ") + line))
+            results.append(line)
+        self.events.put(("status", "Eject finished"))
+        self.events.put(("refresh", None))
+        self.events.put(("info", "\n".join(results)))
+
     def configure_selected(self):
         targets = [name for name, var in self.remote_checks.items() if var.get()]
         if not targets:
@@ -901,6 +934,8 @@ class ProvisionerApp(tk.Tk):
                         self.log_message(f"USB scan failed: {value}")
                 elif kind == "popup":
                     messagebox.showinfo("Flashing finished", value)
+                elif kind == "info":
+                    messagebox.showinfo("Eject drives", value)
         except queue.Empty:
             pass
         self.after(150, self._drain_events)
@@ -915,9 +950,8 @@ class ProvisionerApp(tk.Tk):
 def ensure_admin():
     """Raspberry Pi Imager needs elevation to write to physical drives.
     Relaunch with a UAC prompt if needed. The new process uses pythonw.exe, so no
-    console window opens. The packaged exe asks for elevation through its manifest.
-    Errors are shown in a dialog and written to logs/crash.log."""
-    if FROZEN or "--elevated" in sys.argv:
+    console window opens. Errors are shown in a dialog and written to logs/crash.log."""
+    if "--elevated" in sys.argv:
         return
     try:
         if ctypes.windll.shell32.IsUserAnAdmin():
@@ -939,8 +973,6 @@ def fix_tcl_env():
     """Point Tcl/Tk at the base Python install. The elevated process can lose
     this, which gives 'Can't find a usable init.tcl'."""
     import sys
-    if FROZEN:
-        return
     base = Path(sys.base_prefix) / "tcl"
     if not base.is_dir():
         return

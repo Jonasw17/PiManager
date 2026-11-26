@@ -4,4 +4,3 @@ generated/
 __pycache__/
 *.pyc
 .env
-

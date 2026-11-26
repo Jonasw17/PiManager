@@ -66,6 +66,10 @@ The cloud-init file sets each hostname (`pi-01` through `pi-06`), creates the sa
 
 If your chosen image does not apply the supplied cloud-init user-data, stop and use Raspberry Pi Imager's GUI customisation for the initial account/SSH setup, then use the app's Ansible workflow. Do not assume first-boot configuration succeeded until SSH access is verified.
 
+**Eject:** after flashing, select the drives and click **Eject selected**. The app flushes cached writes and asks
+Windows to eject each drive, the same request as the tray icon. When it says "Safe to unplug" the drive can be
+removed. If something still uses the drive, the message names the program. Windows system/boot disks are refused.
+
 ## 5. Ethernet and remote configuration
 
 For reliable management, create DHCP reservations in your router for the six Pis. This keeps addresses stable without hardcoding static addresses on the Pis.
@@ -131,14 +135,7 @@ your choice is remembered in `config/ui.json`. Colours and styles live in `provi
 
 ## 9. Running without PyCharm
 
-- **Quick start:** double-click `run.bat`. It asks for Administrator rights (UAC) and opens only the app window,
-  no console. If something fails at start, an error dialog appears and the details go to `logs/crash.log`.
-- **Standalone program:** double-click `build_exe.bat` once. It builds `dist\PiManager\PiManager.exe`, which
-  runs without Python and asks for Administrator rights by itself. Keep the whole `PiManager` folder together
-  (it holds `remote\`, `config\` and your `.env`). Copy the folder anywhere, for example `C:\Tools\PiManager`.
-- Rebuild with `build_exe.bat` after changing any code. Your `.env` and `config\profile.yaml` in the output
-  folder are kept.
-- Some antivirus tools flag unsigned PyInstaller programs. If that happens, allow the folder or use `run.bat`.
-- The window resizes freely. Tabs scroll when the window is small, the lists grow when it is large, and the
-  divider above the activity log can be dragged.
-
+Double-click `run.bat`. It asks for Administrator rights (UAC) and opens only the app window, no console.
+If something fails at start, an error dialog appears and the details go to `logs/crash.log`.
+The window resizes freely: tabs scroll when it is small, the lists grow when it is large, and the divider
+above the activity log can be dragged.
