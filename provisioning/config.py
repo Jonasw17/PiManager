@@ -65,9 +65,15 @@ class Settings:
     imager_path: str = ""
     wsl_distro: str = ""
     env_found: bool = False
+    hostnames: list = field(default_factory=list)
+    gateway: str = ""
+    dns: str = ""
+    prefix_len: int = 24
 
     @property
     def device_names(self) -> list:
+        if len(self.hostnames) == self.count:
+            return list(self.hostnames)
         return [f"{self.hostname_prefix}-{i:02d}" for i in range(1, self.count + 1)]
 
 
@@ -79,6 +85,11 @@ def load_settings(path: Path = ENV_FILE) -> Settings:
         count = 6
     count = max(1, min(count, 99))
     ips = [ip.strip() for ip in env.get("PI_IPS", "").split(",") if ip.strip()]
+    hostnames = [h.strip().lower() for h in env.get("PI_HOSTNAMES", "").split(",") if h.strip()]
+    try:
+        prefix_len = int(env.get("PI_PREFIX_LEN", "24"))
+    except ValueError:
+        prefix_len = 24
     return Settings(
         username=env.get("PI_USERNAME", "pi").strip() or "pi",
         count=count,
@@ -90,6 +101,10 @@ def load_settings(path: Path = ENV_FILE) -> Settings:
         imager_path=env.get("IMAGER_PATH", "").strip(),
         wsl_distro=env.get("WSL_DISTRO", "").strip(),
         env_found=path.is_file(),
+        hostnames=hostnames,
+        gateway=env.get("PI_GATEWAY", "").strip(),
+        dns=env.get("PI_DNS", "").strip(),
+        prefix_len=prefix_len,
     )
 
 
@@ -162,12 +177,17 @@ ENV_FIELDS = [
     ("IMAGE_PATH", "Image file", "Raspberry Pi OS Lite .img.xz file."),
     ("IMAGER_PATH", "Imager executable", "Leave empty to auto-detect."),
     ("WSL_DISTRO", "WSL distro", "Name from 'wsl -l -v'. Empty uses the default distro."),
+    ("PI_HOSTNAMES", "Hostnames (optional)", "Comma separated, overrides prefix + count."),
+    ("PI_GATEWAY", "Gateway", "Default gateway for static IPs, for example 192.168.137.1"),
+    ("PI_DNS", "DNS servers", "Comma separated. Empty uses the gateway."),
+    ("PI_PREFIX_LEN", "Subnet prefix length", "24 means 255.255.255.0"),
 ]
 
 ENV_DEFAULTS = {
     "PI_USERNAME": "pi", "PI_COUNT": "6", "PI_HOSTNAME_PREFIX": "pi", "SSH_PUBLIC_KEY": "",
     "SSH_PRIVATE_KEY_PATH": "~/.ssh/pi_manager", "PI_IPS": "", "IMAGE_PATH": "",
     "IMAGER_PATH": "", "WSL_DISTRO": "",
+    "PI_HOSTNAMES": "", "PI_GATEWAY": "", "PI_DNS": "", "PI_PREFIX_LEN": "24",
 }
 
 
@@ -254,4 +274,27 @@ def validate_values(values: dict):
     distro = values.get("WSL_DISTRO", "").strip()
     if distro and not re.match(r"^[\w.\- ]+$", distro):
         errors.append("WSL distro name contains unusual characters.")
+    names = [h.strip() for h in values.get("PI_HOSTNAMES", "").split(",") if h.strip()]
+    for n in names:
+        if not re.match(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", n):
+            errors.append(f"Invalid hostname in PI_HOSTNAMES: {n}")
+    if len(set(names)) != len(names):
+        errors.append("PI_HOSTNAMES contains duplicates.")
+    if names and count is not None and len(names) != count:
+        warnings.append("PI_HOSTNAMES does not match the count, so it is ignored.")
+    for key_name in ("PI_GATEWAY",):
+        v = values.get(key_name, "").strip()
+        if v:
+            try:
+                ipaddress.IPv4Address(v)
+            except ValueError:
+                errors.append(f"{key_name} is not a valid IPv4 address.")
+    for d in [x.strip() for x in values.get("PI_DNS", "").split(",") if x.strip()]:
+        try:
+            ipaddress.IPv4Address(d)
+        except ValueError:
+            errors.append(f"Not a valid DNS server: {d}")
+    pl = values.get("PI_PREFIX_LEN", "").strip()
+    if pl and not (pl.isdigit() and 8 <= int(pl) <= 30):
+        errors.append("PI_PREFIX_LEN must be a number from 8 to 30.")
     return errors, warnings

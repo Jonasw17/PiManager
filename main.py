@@ -10,6 +10,7 @@ import sys
 import threading
 import traceback
 from pathlib import Path
+from provisioning import ssh_test, netconfig
 
 APP_DIR = Path(__file__).resolve().parent
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -191,16 +192,19 @@ class ProvisionerApp(tk.Tk):
         self.tools_tab = ScrollFrame(tabs)
         self.ssh_tab = ScrollFrame(tabs)
         self.settings_tab = ScrollFrame(tabs)
+        self.net_tab = ttk.Frame(tabs, padding=12)
         tabs.add(self.flash_tab, text="USB flashing")
         tabs.add(self.remote_tab, text="Remote configuration")
         tabs.add(self.tools_tab, text="Files and packages")
         tabs.add(self.ssh_tab, text="SSH test")
+        tabs.add(self.net_tab, text="Network and hostname")
         tabs.add(self.settings_tab, text="Settings (.env)")
 
         self._build_flash_tab()
         self._build_remote_tab()
         self.tools = ToolsTab(self, self.tools_tab.body, PROFILE_PATH)
         self._build_ssh_tab()
+        self._build_net_tab()
         self._build_settings_tab()
 
         log_frame = ttk.LabelFrame(paned, text="Activity log", padding=6)
@@ -438,6 +442,173 @@ class ProvisionerApp(tk.Tk):
                                               else f"could not forget host key: {r[1]}"))),
                 daemon=True).start()
 
+
+    # ------------------------------------------------------------------
+    # Network and hostname tab
+    # ------------------------------------------------------------------
+    def _build_net_tab(self):
+        frame = self.net_tab
+        ttk.Label(frame, text="Change hostname or IP address of running Pis",
+                  font=("Segoe UI", 12, "bold")).pack(anchor="w")
+        ttk.Label(frame, text="Select one Pi, fill in the values and apply. The change is made over SSH "
+                              "(through WSL) and the new value is saved to .env afterwards. Pick a static "
+                              "address that is in the same subnet as the Pi and not used by another device.",
+                  wraplength=900).pack(anchor="w", pady=8)
+
+        self.net_tree = ttk.Treeview(frame, columns=("pi", "ip", "result"), show="headings",
+                                     height=6, selectmode="browse")
+        for col, label, width in [("pi", "Pi", 100), ("ip", "Current IP (.env)", 150), ("result", "Last result", 560)]:
+            self.net_tree.heading(col, text=label)
+            self.net_tree.column(col, width=width, anchor="w")
+        self.net_tree.pack(fill="x", pady=8)
+        self.net_tree.bind("<<TreeviewSelect>>", self._net_selected)
+
+        self.net_hostname = tk.StringVar()
+        self.net_ip = tk.StringVar()
+        self.net_prefix = tk.StringVar(value=str(self.settings.prefix_len))
+        self.net_gateway = tk.StringVar(value=self.settings.gateway)
+        self.net_dns = tk.StringVar(value=self.settings.dns)
+        form = ttk.Frame(frame)
+        form.pack(fill="x", pady=8)
+        for r, (label, var) in enumerate([("New hostname:", self.net_hostname),
+                                          ("Static IP address:", self.net_ip),
+                                          ("Prefix length:", self.net_prefix),
+                                          ("Gateway:", self.net_gateway),
+                                          ("DNS servers:", self.net_dns)]):
+            ttk.Label(form, text=label).grid(row=r, column=0, sticky="w", pady=3)
+            ttk.Entry(form, textvariable=var, width=34).grid(row=r, column=1, sticky="w", padx=8)
+
+        row = ttk.Frame(frame)
+        row.pack(fill="x", pady=8)
+        ttk.Button(row, text="Apply hostname", command=self.net_apply_hostname).pack(side="left")
+        ttk.Button(row, text="Apply static IP", command=self.net_apply_static).pack(side="left", padx=8)
+        ttk.Button(row, text="Back to DHCP", command=self.net_apply_dhcp).pack(side="left")
+        ttk.Label(frame, text="After a static IP change the Pi reconnects on the new address within a few "
+                              "seconds. If the new address is wrong or already in use, the Pi may become "
+                              "unreachable over the network. Try one Pi first.",
+                  foreground="#9a4b00", wraplength=900).pack(anchor="w", pady=(8, 0))
+        self._rebuild_net_tree()
+
+    def _rebuild_net_tree(self):
+        for item in self.net_tree.get_children():
+            self.net_tree.delete(item)
+        for name in self.device_names:
+            self.net_tree.insert("", "end", iid=name, values=(name, self._ip_for(name) or "-", ""))
+
+    def _net_set(self, name, text):
+        if self.net_tree.exists(name):
+            self.net_tree.set(name, "result", text)
+
+    def _net_selected(self, _event=None):
+        sel = self.net_tree.selection()
+        if sel:
+            self.net_hostname.set(sel[0])
+            self.net_ip.set(self._ip_for(sel[0]))
+
+    def _net_target(self):
+        sel = self.net_tree.selection()
+        if len(sel) != 1:
+            messagebox.showinfo("Select a Pi", "Select exactly one Pi first.")
+            return None
+        ip = self._ip_for(sel[0])
+        if not ip:
+            messagebox.showinfo("No IP", "This Pi has no IP in PI_IPS yet. Use Find IPs on the SSH test tab first.")
+            return None
+        return sel[0], ip
+
+    def net_apply_hostname(self):
+        target = self._net_target()
+        if not target:
+            return
+        name, ip = target
+        try:
+            new = netconfig.validate_hostname(self.net_hostname.get())
+        except ValueError as exc:
+            messagebox.showerror("Invalid hostname", str(exc))
+            return
+        if new == name:
+            messagebox.showinfo("No change", "The new hostname is the same as the current one.")
+            return
+        if new in self.device_names:
+            messagebox.showerror("Duplicate", f"Another Pi is already called {new}.")
+            return
+        if not messagebox.askyesno("Change hostname", f"Rename {name} ({ip}) to {new}?"):
+            return
+        s = self.settings
+        self._net_set(name, "working...")
+        threading.Thread(target=lambda: self.events.put(
+            ("net", (name, "hostname", *netconfig.set_hostname(
+                ip, s.username, s.ssh_private_key_path, s.wsl_distro, new), new))),
+            daemon=True).start()
+
+    def net_apply_static(self):
+        target = self._net_target()
+        if not target:
+            return
+        name, ip = target
+        try:
+            new_ip, prefix, gw, dns = netconfig.validate_static(
+                self.net_ip.get(), self.net_prefix.get(), self.net_gateway.get(), self.net_dns.get())
+        except ValueError as exc:
+            messagebox.showerror("Invalid network settings", str(exc))
+            return
+        if new_ip == ip:
+            if not messagebox.askyesno("Same address",
+                                       "That is the current address. Switch the Pi from DHCP to this "
+                                       "static address anyway?"):
+                return
+        elif not messagebox.askyesno("Set static IP",
+                                     f"Change {name} from {ip} to {new_ip}/{prefix} (gateway {gw})?"):
+            return
+        s = self.settings
+        self._net_set(name, "working...")
+        threading.Thread(target=self._net_static_worker,
+                         args=(name, ip, new_ip, prefix, gw, ", ".join(dns),
+                               s.username, s.ssh_private_key_path, s.wsl_distro),
+                         daemon=True).start()
+
+    def _net_static_worker(self, name, ip, new_ip, prefix, gw, dns, username, key, distro):
+        ok, msg = netconfig.set_static_ip(ip, username, key, distro, new_ip, prefix, gw, dns)
+        if not ok:
+            self.events.put(("net", (name, "ip", False, msg, None)))
+            return
+        self.events.put(("status", f"{name}: waiting for {new_ip} ..."))
+        if not netconfig.wait_for_port(new_ip, 60):
+            self.events.put(("net", (name, "ip", False,
+                                     f"Applied, but {new_ip} did not answer within 60 seconds.", None)))
+            return
+        _ok, status, info = ssh_test.ssh_login(new_ip, username, key, distro, True)
+        self.events.put(("net", (name, "ip", True, f"Now on {new_ip}. SSH login: {status}. {info}", new_ip)))
+
+    def net_apply_dhcp(self):
+        target = self._net_target()
+        if not target:
+            return
+        name, ip = target
+        if not messagebox.askyesno("Back to DHCP", f"Switch {name} ({ip}) back to DHCP?"):
+            return
+        s = self.settings
+        self._net_set(name, "working...")
+        threading.Thread(target=lambda: self.events.put(
+            ("net", (name, "dhcp", *netconfig.use_dhcp(
+                ip, s.username, s.ssh_private_key_path, s.wsl_distro), None))),
+            daemon=True).start()
+
+    def _net_save(self, name, what, new):
+        try:
+            if what == "hostname":
+                names = list(self.device_names)
+                names[names.index(name)] = new
+                update_env_file(ENV_PATH, {"PI_HOSTNAMES": ",".join(names)})
+            elif what == "ip":
+                ips = list(self.settings.ips)
+                if len(ips) != len(self.device_names):
+                    raise ValueError("PI_IPS does not list every Pi. Update it by hand.")
+                ips[self.device_names.index(name)] = new
+                update_env_file(ENV_PATH, {"PI_IPS": ",".join(ips)})
+        except Exception as exc:
+            self.log_message(f"Could not save the change to .env: {exc}")
+
     # ------------------------------------------------------------------
     # Settings (.env) tab
     # ------------------------------------------------------------------
@@ -671,6 +842,11 @@ class ProvisionerApp(tk.Tk):
         if names != getattr(self, "_ssh_names", None) or new.ips != old.ips:
             self._ssh_names = list(names)
             self._rebuild_ssh_tree()
+            self._rebuild_net_tree()
+        if (new.gateway, new.dns, new.prefix_len) != (old.gateway, old.dns, old.prefix_len):
+            self.net_gateway.set(new.gateway)
+            self.net_dns.set(new.dns)
+            self.net_prefix.set(str(new.prefix_len))
         if self.env_dirty:
             self.log_message("(.env changed on disk; your unsaved edits on the Settings tab were kept)")
         else:
@@ -920,6 +1096,16 @@ class ProvisionerApp(tk.Tk):
                             label += " (differs from .env)"
                         self.ssh_tree.set(name, "found", label)
                     self.status.set("Name lookup finished")
+                elif kind == "net":
+                    name, what, ok, msg, new = value
+                    self._net_set(name, ("OK: " if ok else "FAILED: ") + msg)
+                    self.log_message(f"Network {name} ({what}): {msg}")
+                    if ok and new:
+                        self._net_save(name, what, new)
+                    elif ok and what == "dhcp":
+                        self.log_message(f"{name} is on DHCP again. Use Find IPs on the SSH test tab "
+                                         "in a minute, then Save found IPs to .env.")
+                    self.status.set("Network change finished")
                 elif kind == "pubkey":
                     ok, text = value
                     if ok:
