@@ -1,0 +1,25 @@
+---
+# Copies a file or folder from the Windows machine (via WSL) to every Pi.
+# Variables transfer_src and transfer_dest are passed in by the app.
+# transfer_dest is always a directory and always ends with a slash.
+- name: Transfer files or folders to the Pis
+  hosts: raspberry_pis
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Make sure the destination folder exists
+      ansible.builtin.file:
+        path: "{{ transfer_dest }}"
+        state: directory
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: "0755"
+
+    - name: Copy the file or folder
+      ansible.builtin.copy:
+        src: "{{ transfer_src }}"
+        dest: "{{ transfer_dest }}"
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: preserve

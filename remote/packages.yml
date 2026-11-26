@@ -1,0 +1,27 @@
+---
+# Applies the package lists from config/profile.yaml.
+# Packages that are already installed are skipped, nothing is reinstalled
+# and no system upgrade is run.
+- name: Apply package lists
+  hosts: raspberry_pis
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Update apt cache
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Install listed packages
+      ansible.builtin.apt:
+        name: "{{ packages | default([]) }}"
+        state: present
+      when: (packages | default([])) | length > 0
+
+    - name: Remove listed packages
+      ansible.builtin.apt:
+        name: "{{ remove_packages | default([]) }}"
+        state: absent
+        autoremove: true
+      when: (remove_packages | default([])) | length > 0

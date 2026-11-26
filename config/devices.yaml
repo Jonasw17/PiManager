@@ -1,0 +1,19 @@
+devices:
+  - id: 1
+    hostname: pi-01
+    profile: common
+  - id: 2
+    hostname: pi-02
+    profile: common
+  - id: 3
+    hostname: pi-03
+    profile: common
+  - id: 4
+    hostname: pi-04
+    profile: common
+  - id: 5
+    hostname: pi-05
+    profile: common
+  - id: 6
+    hostname: pi-06
+    profile: common

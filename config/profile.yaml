@@ -1,0 +1,22 @@
+profile: common
+description: Shared baseline for all Raspberry Pi 4 devices
+
+# Packages installed on every Pi. Installed ones are skipped, so adding a
+# name here and applying it never reinstalls the existing packages.
+packages:
+  - python3
+  - python3-venv
+  - python3-pip
+  - git
+  - curl
+  - wget
+  - htop
+  - nano
+  - rsync
+
+# Packages that must be removed from every Pi when the list is applied.
+remove_packages: []
+
+# Add your application repository and service after deciding what the Pis run.
+git_repositories: []
+services: []

@@ -1,0 +1,46 @@
+---
+# Run with: ansible-playbook -i inventory.ini site.yml -e @../config/profile.yaml
+# The app passes the profile automatically.
+- name: Apply the shared Raspberry Pi baseline
+  hosts: raspberry_pis
+  become: true
+  gather_facts: true
+
+  vars:
+    packages: []
+    remove_packages: []
+
+  tasks:
+    - name: Update apt cache
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Upgrade installed packages
+      ansible.builtin.apt:
+        upgrade: dist
+
+    - name: Install packages from the profile
+      ansible.builtin.apt:
+        name: "{{ packages }}"
+        state: present
+      when: packages | length > 0
+
+    - name: Remove packages listed for removal
+      ansible.builtin.apt:
+        name: "{{ remove_packages }}"
+        state: absent
+        autoremove: true
+      when: remove_packages | length > 0
+
+    - name: Create shared project directory
+      ansible.builtin.file:
+        path: "/home/{{ ansible_user }}/projects"
+        state: directory
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: "0755"
+
+    - name: Report device identity
+      ansible.builtin.debug:
+        msg: "Configured {{ inventory_hostname }} ({{ ansible_default_ipv4.address }})"

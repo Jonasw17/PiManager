@@ -1,0 +1,14 @@
+---
+# Deletes one file or folder (recursively) from every Pi.
+# Variable remove_path is passed in by the app, which only allows paths
+# inside the Pi user's home folder.
+- name: Remove a file or folder from the Pis
+  hosts: raspberry_pis
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Delete the path if it exists
+      ansible.builtin.file:
+        path: "{{ remove_path }}"
+        state: absent
