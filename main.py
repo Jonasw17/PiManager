@@ -79,6 +79,55 @@ def disk_key(disk):
     """Stable identity for a drive. Disk numbers can be reused by Windows, so prefer the unique id."""
     return disk.get("uid") or f"{disk['number']}|{disk['model']}|{disk['size_bytes']}"
 
+class ScrollableTab(ttk.Frame):
+    """A tab page that scrolls when its content does not fit.
+
+    Build the tab contents inside `.body`, not inside the tab itself.
+    """
+
+    def __init__(self, parent, padding=12):
+        super().__init__(parent)
+        self.canvas = tk.Canvas(self, highlightthickness=0, borderwidth=0, width=1, height=1)
+        self.vbar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.hbar = ttk.Scrollbar(self, orient="horizontal", command=self.canvas.xview)
+        self.canvas.configure(yscrollcommand=self.vbar.set, xscrollcommand=self.hbar.set)
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        self.vbar.grid(row=0, column=1, sticky="ns")
+        self.hbar.grid(row=1, column=0, sticky="ew")
+        self.rowconfigure(0, weight=1)
+        self.columnconfigure(0, weight=1)
+
+        self.body = ttk.Frame(self.canvas, padding=padding)
+        self._window = self.canvas.create_window((0, 0), window=self.body, anchor="nw")
+        self.body.bind("<Configure>", self._update)
+        self.canvas.bind("<Configure>", self._update)
+        self.refresh_theme()
+
+    def refresh_theme(self):
+        """Match the canvas background to the current ttk theme (call after switching dark mode)."""
+        self.canvas.configure(background=ttk.Style().lookup("TFrame", "background") or "#f0f0f0")
+
+    def _update(self, _event=None):
+        cw, ch = self.canvas.winfo_width(), self.canvas.winfo_height()
+        rw, rh = self.body.winfo_reqwidth(), self.body.winfo_reqheight()
+        width, height = max(cw, rw), max(ch, rh)
+        self.canvas.itemconfigure(self._window, width=width, height=height)
+        self.canvas.configure(scrollregion=(0, 0, width, height))
+
+    def _on_wheel(self, event):
+        try:
+            widget = self.winfo_containing(event.x_root, event.y_root)
+        except (KeyError, tk.TclError):
+            return
+        while widget is not None and widget is not self:
+            widget = widget.master
+        if widget is None:
+            return
+        steps = -1 if event.delta > 0 else 1
+        if event.state & 0x0001:
+            self.canvas.xview_scroll(steps, "units")
+        else:
+            self.canvas.yview_scroll(steps * 3, "units")
 
 class ProvisionerApp(tk.Tk):
     def __init__(self):
@@ -149,14 +198,33 @@ class ProvisionerApp(tk.Tk):
             self.header_info.pack(side="right")
 
     def _on_wheel(self, event):
-        """Scroll the current tab with the mouse wheel, unless a list or text box is under the pointer."""
+        """Scroll the active tab when the mouse is over it."""
         try:
             under = self.winfo_containing(event.x_root, event.y_root)
+
+            # Let widgets with their own scrolling handle the wheel.
             if isinstance(under, (ttk.Treeview, tk.Text, ttk.Combobox)):
                 return
+
             tab = self.tabs.nametowidget(self.tabs.select())
+
             if isinstance(tab, ScrollFrame):
                 tab.scroll(-1 if event.delta > 0 else 1)
+
+            elif isinstance(tab, ScrollableTab):
+                # Only scroll if the mouse is inside this tab.
+                widget = under
+                while widget is not None and widget is not tab:
+                    widget = widget.master
+
+                if widget is tab:
+                    steps = -1 if event.delta > 0 else 1
+
+                    if event.state & 0x0001:
+                        tab.canvas.xview_scroll(steps, "units")
+                    else:
+                        tab.canvas.yview_scroll(steps * 3, "units")
+
         except Exception:
             pass
 
@@ -191,8 +259,8 @@ class ProvisionerApp(tk.Tk):
         self.remote_tab = ScrollFrame(tabs)
         self.tools_tab = ScrollFrame(tabs)
         self.ssh_tab = ScrollFrame(tabs)
+        self.net_tab = ScrollableTab(tabs)
         self.settings_tab = ScrollFrame(tabs)
-        self.net_tab = ttk.Frame(tabs, padding=12)
         tabs.add(self.flash_tab, text="USB flashing")
         tabs.add(self.remote_tab, text="Remote configuration")
         tabs.add(self.tools_tab, text="Files and packages")
@@ -447,7 +515,7 @@ class ProvisionerApp(tk.Tk):
     # Network and hostname tab
     # ------------------------------------------------------------------
     def _build_net_tab(self):
-        frame = self.net_tab
+        frame = self.net_tab.body
         ttk.Label(frame, text="Change hostname or IP address of running Pis",
                   font=("Segoe UI", 12, "bold")).pack(anchor="w")
         ttk.Label(frame, text="Select one Pi, fill in the values and apply. The change is made over SSH "
