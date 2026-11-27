@@ -92,7 +92,7 @@ def load_settings(path: Path = ENV_FILE, with_temp: bool = True) -> Settings:
         prefix_len = int(env.get("PI_PREFIX_LEN", "24"))
     except ValueError:
         prefix_len = 24
-    return Settings(
+    settings = Settings(
         username=env.get("PI_USERNAME", "pi").strip() or "pi",
         count=count,
         hostname_prefix=env.get("PI_HOSTNAME_PREFIX", "pi").strip() or "pi",
@@ -108,6 +108,7 @@ def load_settings(path: Path = ENV_FILE, with_temp: bool = True) -> Settings:
         dns=env.get("PI_DNS", "").strip(),
         prefix_len=prefix_len,
     )
+    return _with_temp(settings) if with_temp else settings
 
 def _with_temp(settings: Settings) -> Settings:
     """Append the session-only Pis to the list. The file on disk is not touched."""
