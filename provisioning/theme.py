@@ -119,7 +119,8 @@ def apply_theme(app, mode: str) -> None:
 
     s.configure("TEntry", fieldbackground=c["input"], foreground=c["fg"], bordercolor=c["border"],
                 padding=5)
-    s.map("TEntry", bordercolor=[("focus", c["accent"])])
+    s.map("TEntry", bordercolor=[("focus", c["accent"])],
+          fieldbackground=[("readonly", c["input"])], foreground=[("readonly", c["fg"])])
     s.configure("TCombobox", fieldbackground=c["input"], background=c["surface"],
                 foreground=c["fg"], arrowcolor=c["fg"], bordercolor=c["border"], padding=4)
     s.map("TCombobox", fieldbackground=[("readonly", c["input"])],
@@ -154,13 +155,14 @@ def apply_theme(app, mode: str) -> None:
         s.configure(f"{orient}.TScrollbar", background=c["border"], troughcolor=c["bg"],
                     arrowcolor=c["fg"], bordercolor=c["bg"])
 
-    for name in ("tree", "ssh_tree"):
+    for name in ("tree", "ssh_tree", "check_tree", "monitor_tree"):
         tree = getattr(app, name, None)
         if tree is not None:
+            tree.tag_configure("warn", foreground=c["warn"])
             tree.tag_configure("good", foreground=c["good"])
             tree.tag_configure("bad", foreground=c["bad"])
 
-    for name in ("flash_tab", "remote_tab", "tools_tab", "ssh_tab", "settings_tab"):
+    for name in ("flash_tab", "remote_tab", "tools_tab", "ssh_tab", "settings_tab", "help_tab", "monitor_tab"):
         tab = getattr(app, name, None)
         if tab is not None and hasattr(tab, "canvas"):
             tab.canvas.configure(bg=c["bg"])

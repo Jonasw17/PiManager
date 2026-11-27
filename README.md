@@ -119,6 +119,8 @@ ansible-playbook -i inventory.ini site.yml --forks 6
   through WSL, so no extra tools are needed. Existing files with the same name are overwritten.
 - **Remove a file or folder** from every ticked Pi. Limited to the Pi user's home folder, `~/.ssh` is
   protected, and you must type DELETE to confirm. Uses `remote/remove.yml`.
+- **Look at folders** lists the folders inside a path on every ticked Pi (default `~/`, with sizes, optional
+  hidden folders). It is read only. Double-click a folder to copy its path into the delete field.
 - **Package lists** live in `config/profile.yaml` (`packages` and `remove_packages`). Edit them on the tab,
   or use **Quick add** to add one or more packages and install them at once.
 - Applying the lists only installs what is missing and removes what is listed for removal. Nothing that is
@@ -139,3 +141,39 @@ Double-click `run.bat`. It asks for Administrator rights (UAC) and opens only th
 If something fails at start, an error dialog appears and the details go to `logs/crash.log`.
 The window resizes freely: tabs scroll when it is small, the lists grow when it is large, and the divider
 above the activity log can be dragged.
+
+## 10. Settings tab and Help tab
+
+- The Settings tab is grouped into sections. Each Pi has its own IP field, labelled with its hostname, and
+  each field shows ok, invalid or duplicate. The values are still saved as one comma separated `PI_IPS`
+  line in `.env`. Saving is blocked when only some of the Pis have an address. **Fill from Find IPs**
+  copies the addresses found on the SSH test tab.
+- The **Help and setup** tab is the first-use guide (WSL, Ansible, SSH key, flashing, finding the Pis) with
+  copy buttons for the commands. **Run setup check** tests administrator rights, Imager, WSL, Ansible,
+  the SSH client and key, and whether WSL can see the project folder. The tab opens by itself the first
+  time the app creates a `.env`.
+- New files: `provisioning/ip_fields.py`, `provisioning/help_tab.py`, `provisioning/folders.py`.
+  Changed: `main.py`, `provisioning/config.py`, `provisioning/theme.py`, `provisioning/tools_tab.py`.
+
+## 11. Adding a running Pi and monitoring
+
+- **Add existing Pi...** (SSH test tab) connects to a Pi that already works, shows its hostname, model and
+  addresses and adds it to `PI_COUNT`, `PI_HOSTNAMES` and `PI_IPS`. If the app's key is not on that Pi, enter the
+  password once: the key is installed through `sshpass` in WSL (`sudo apt install sshpass -y`). The password is
+  passed through stdin only and is never stored or logged. It warns when the key, passwordless sudo or the user
+  name do not match what Ansible needs.
+- The Add existing Pi dialog accepts an IP address or a name (`name`, `name.local`, `name.mshome.net`). **Find Pis on
+  the network** scans the /24 networks of this PC for devices with port 22 open and marks Raspberry Pi hardware
+  addresses. **Diagnose connection** shows the addresses of the PC's adapters and any Raspberry Pi hardware that
+  answers on the cable (also with only an IPv6 link-local address), and says what to fix. A Pi that only has an IPv6 link-local address (`fe80::...%12`) cannot be reached from WSL. For that case the
+  app uses Windows' own `ssh.exe` (password through SSH_ASKPASS in that one process, never on a command line or
+  on disk), reads the Pi's details, can install the key, and **Switch Pi to DHCP** sets the wired connection to
+  automatic so it gets a 192.168.137.x address. Needs the Windows OpenSSH Client. New files:
+  `provisioning/netscan.py`, `provisioning/winssh.py`.
+- **Monitoring** tab: RAM, CPU temperature, core voltage and the Pi's own power status (under-voltage,
+  throttling) per Pi. Start logging writes one CSV per Pi to `logs/metrics/<hostname>.csv` (files over 5 MB are
+  rolled to `<hostname>.old.csv`). The Pi 4 has no sensor for the 5 V input, so the core voltage and the
+  under-voltage flag are the available power indicators.
+- New files: `provisioning/adopt.py`, `provisioning/adopt_dialog.py`, `provisioning/metrics.py`,
+  `provisioning/monitor_tab.py`.
+

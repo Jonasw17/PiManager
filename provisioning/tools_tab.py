@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import posixpath
+import threading
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 from pathlib import Path
 
+from provisioning import folders
 from provisioning.profile import load_lists, save_lists, parse_names, ensure_profile
 from provisioning.remote import to_wsl_path
 
@@ -21,6 +23,10 @@ class ToolsTab:
         self.contents_only = tk.BooleanVar(value=False)
         self.quick = tk.StringVar()
         self.remove_path = tk.StringVar(value="")
+        self.folder_path = tk.StringVar(value="~/")
+        self.show_hidden = tk.BooleanVar(value=False)
+        self._folder_gen = 0
+        self._folder_base = ""
         self._build()
         self.load_lists()
 
@@ -69,7 +75,35 @@ class ToolsTab:
                            "Deleted files cannot be recovered.",
                   style="Warn.TLabel", wraplength=900).grid(row=1, column=0, columnspan=3, sticky="w", pady=(6, 0))
 
-        pk = ttk.LabelFrame(f, text="3. Installed packages (config/profile.yaml)", padding=8)
+        fl = ttk.LabelFrame(f, text="3. Look at the folders on the Pis", padding=8)
+        fl.pack(fill="x", pady=(0, 8))
+        fl.columnconfigure(1, weight=1)
+        ttk.Label(fl, text="Folder on the Pis:").grid(row=0, column=0, sticky="w")
+        ttk.Entry(fl, textvariable=self.folder_path).grid(row=0, column=1, sticky="ew", padx=8)
+        ttk.Button(fl, text="List folders", command=self.list_folders, style="Accent.TButton").grid(
+            row=0, column=2)
+        ttk.Checkbutton(fl, text="Show hidden folders", variable=self.show_hidden).grid(
+            row=1, column=1, sticky="w", padx=8, pady=(4, 0))
+        folder_box = ttk.Frame(fl)
+        folder_box.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+        self.folder_tree = ttk.Treeview(folder_box, columns=("pi", "folder", "size"), show="headings",
+                                        height=6, selectmode="browse")
+        for col, label, width, stretch in (("pi", "Pi", 90, False), ("folder", "Folder", 420, True),
+                                           ("size", "Size", 90, False)):
+            self.folder_tree.heading(col, text=label)
+            self.folder_tree.column(col, width=width, minwidth=50, anchor="w", stretch=stretch)
+        bar = ttk.Scrollbar(folder_box, orient="vertical", command=self.folder_tree.yview)
+        self.folder_tree.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        self.folder_tree.pack(side="left", fill="both", expand=True)
+        self.folder_tree.bind("<Double-1>", self._folder_pick)
+        ttk.Label(fl, text="Lists the folders inside the given path on every ticked Pi (default: the home "
+                           "folder) with their size. Double-click a folder to copy its path into the "
+                           "delete field above. Nothing is changed on the Pis.",
+                  style="Muted.TLabel", wraplength=900).grid(row=3, column=0, columnspan=3, sticky="w",
+                                                             pady=(6, 0))
+
+        pk = ttk.LabelFrame(f, text="4. Installed packages (config/profile.yaml)", padding=8)
         pk.pack(fill="both", expand=True)
         pk.columnconfigure(0, weight=1)
         pk.columnconfigure(1, weight=1)
@@ -191,6 +225,67 @@ class ToolsTab:
             messagebox.showinfo("Cancelled", "Confirmation did not match. Nothing was deleted.")
             return
         self.app.run_playbook("remove.yml", names, {"remove_path": path}, f"Delete {path}")
+
+    # ------------------------------------------------------------------
+    def list_folders(self):
+        names = self._need_targets()
+        if not names:
+            return
+        s = self.app.settings
+        try:
+            path = folders.normalize_path(self.folder_path.get(), s.username)
+        except ValueError as exc:
+            messagebox.showerror("Invalid path", str(exc))
+            return
+        self._folder_gen += 1
+        gen = self._folder_gen
+        self._folder_base = path
+        for item in self.folder_tree.get_children():
+            self.folder_tree.delete(item)
+        hidden = bool(self.show_hidden.get())
+        for name in names:
+            ip = self.app._ip_for(name)
+            if not ip:
+                self.folder_tree.insert("", "end", iid=f"{name}|wait",
+                                        values=(name, "No IP in .env (use Find IPs first)", ""))
+                continue
+            self.folder_tree.insert("", "end", iid=f"{name}|wait", values=(name, "working...", ""))
+            threading.Thread(target=self._folder_worker, args=(gen, name, ip, path, hidden),
+                             daemon=True).start()
+        self.app.status.set(f"Listing {path} ...")
+
+    def _folder_worker(self, gen, name, ip, path, hidden):
+        s = self.app.settings
+        ok, data = folders.list_folders(ip, s.username, s.ssh_private_key_path, s.wsl_distro, path, hidden)
+        self.app.events.put(("folders", (gen, name, ok, data)))
+
+    def show_folders(self, gen, name, ok, data):
+        if gen != self._folder_gen:
+            return
+        tree = self.folder_tree
+        wait = f"{name}|wait"
+        if not tree.exists(wait):
+            return
+        at = tree.index(wait)
+        if not ok:
+            tree.item(wait, values=(name, "FAILED: " + str(data), ""))
+            self.app.log_message(f"Folders {name}: {data}")
+        else:
+            rows = data or [("(no folders)", "")]
+            for i, (folder, size) in enumerate(rows):
+                tree.insert("", at + i, iid=f"{name}|{i}", values=(name, folder, size))
+            tree.delete(wait)
+            self.app.log_message(f"Folders {name}: {len(data)} folder(s) in {self._folder_base}")
+        self.app.status.set("Folder listing finished")
+
+    def _folder_pick(self, _event=None):
+        sel = self.folder_tree.selection()
+        if not sel:
+            return
+        folder = str(self.folder_tree.item(sel[0], "values")[1])
+        if not folder.endswith("/"):
+            return
+        self.remove_path.set(posixpath.join(self._folder_base, folder.rstrip("/")))
 
     # ------------------------------------------------------------------
     def load_lists(self):

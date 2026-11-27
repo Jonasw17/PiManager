@@ -183,6 +183,33 @@ ENV_FIELDS = [
     ("PI_PREFIX_LEN", "Subnet prefix length", "24 means 255.255.255.0"),
 ]
 
+# Layout of the Settings tab: (section title, keys). ENV_SHORT keys get a narrow field.
+ENV_SECTIONS = [
+    ("Account and SSH", ["PI_USERNAME", "SSH_PUBLIC_KEY", "SSH_PRIVATE_KEY_PATH", "WSL_DISTRO"]),
+    ("Raspberry Pis", ["PI_COUNT", "PI_HOSTNAME_PREFIX", "PI_HOSTNAMES", "PI_IPS"]),
+    ("Static IP defaults (Network tab)", ["PI_GATEWAY", "PI_DNS", "PI_PREFIX_LEN"]),
+    ("Image and tools", ["IMAGE_PATH", "IMAGER_PATH"]),
+]
+ENV_SHORT = {"PI_USERNAME", "PI_COUNT", "PI_HOSTNAME_PREFIX", "PI_PREFIX_LEN", "WSL_DISTRO"}
+
+
+def names_from_values(values: dict):
+    """Pi names for a dict of raw form values, or None while count/prefix are not valid yet."""
+    try:
+        count = int(str(values.get("PI_COUNT", "")).strip())
+    except ValueError:
+        return None
+    if not 1 <= count <= 99:
+        return None
+    prefix = str(values.get("PI_HOSTNAME_PREFIX", "")).strip()
+    if not re.match(r"^[A-Za-z0-9][A-Za-z0-9-]*$", prefix):
+        return None
+    hostnames = [h.strip().lower() for h in str(values.get("PI_HOSTNAMES", "")).split(",") if h.strip()]
+    if len(hostnames) == count:
+        return hostnames
+    return [f"{prefix}-{i:02d}" for i in range(1, count + 1)]
+
+
 ENV_DEFAULTS = {
     "PI_USERNAME": "pi", "PI_COUNT": "6", "PI_HOSTNAME_PREFIX": "pi", "SSH_PUBLIC_KEY": "",
     "SSH_PRIVATE_KEY_PATH": "~/.ssh/pi_manager", "PI_IPS": "", "IMAGE_PATH": "",

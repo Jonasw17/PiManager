@@ -46,7 +46,8 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 from provisioning.config import (load_settings, write_inventory, load_env, ensure_env_file,
-                                 update_env_file, validate_values, ENV_FIELDS, ENV_DEFAULTS)
+                                 update_env_file, validate_values, ENV_FIELDS, ENV_DEFAULTS,
+                                 ENV_SECTIONS, ENV_SHORT)
 from provisioning import ssh_test, theme
 from provisioning.usb import detect_usb_disks, safe_disk_label, eject_disk
 from provisioning.cloudinit import write_cloud_init
@@ -55,6 +56,10 @@ from provisioning.profile import ensure_profile, load_lists
 from provisioning.remote import build_command, to_wsl_path
 from provisioning.tools_tab import ToolsTab
 from provisioning.widgets import ScrollFrame
+from provisioning.ip_fields import IpFields
+from provisioning.help_tab import HelpTab
+from provisioning.monitor_tab import MonitorTab
+from provisioning.adopt_dialog import AdoptDialog
 
 ROOT = APP_DIR
 CONFIG = ROOT / "config"
@@ -172,8 +177,8 @@ class ProvisionerApp(tk.Tk):
         if not is_admin():
             self.status.set("NOT running as Administrator: flashing will fail (WinError 740)")
         if self.env_created:
-            self.tabs.select(self.settings_tab)
-            self.status.set("Created a default .env. Fill in your SSH key on the Settings tab and save.")
+            self.tabs.select(self.help_tab)
+            self.status.set("First start: follow the Help and setup tab, then fill in the Settings tab.")
             self.log_message("No .env found: created a default one at " + str(ENV_PATH))
         self.after(150, self._drain_events)
         self.after(2000, self._poll_env)
@@ -261,12 +266,16 @@ class ProvisionerApp(tk.Tk):
         self.ssh_tab = ScrollFrame(tabs)
         self.net_tab = ScrollableTab(tabs)
         self.settings_tab = ScrollFrame(tabs)
+        self.help_tab = ScrollFrame(tabs)
+        self.monitor_tab = ScrollFrame(tabs)
         tabs.add(self.flash_tab, text="USB flashing")
         tabs.add(self.remote_tab, text="Remote configuration")
         tabs.add(self.tools_tab, text="Files and packages")
         tabs.add(self.ssh_tab, text="SSH test")
         tabs.add(self.net_tab, text="Network and hostname")
+        tabs.add(self.monitor_tab, text="Monitoring")
         tabs.add(self.settings_tab, text="Settings (.env)")
+        tabs.add(self.help_tab, text="Help and setup")
 
         self._build_flash_tab()
         self._build_remote_tab()
@@ -274,6 +283,10 @@ class ProvisionerApp(tk.Tk):
         self._build_ssh_tab()
         self._build_net_tab()
         self._build_settings_tab()
+        self.help = HelpTab(self, self.help_tab.body, is_admin, str(ROOT))
+        self.check_tree = self.help.tree
+        self.monitor = MonitorTab(self, self.monitor_tab.body, LOG_DIR / "metrics")
+        self.monitor_tree = self.monitor.tree
 
         log_frame = ttk.LabelFrame(paned, text="Activity log", padding=6)
         paned.add(log_frame, weight=1)
@@ -401,6 +414,7 @@ class ProvisionerApp(tk.Tk):
         ttk.Button(row, text="Find IPs", command=self.find_ips).pack(side="left")
         ttk.Button(row, text="Save found IPs to .env", command=self.save_found_ips).pack(side="left", padx=8)
         ttk.Button(row, text="Forget host key (selected)", command=self.forget_selected_keys).pack(side="right")
+        ttk.Button(row, text="Add existing Pi...", command=self.open_adopt).pack(side="right", padx=8)
 
         self.trust_new = tk.BooleanVar(value=True)
         ttk.Checkbutton(frame, text="Trust unknown host keys on first connection (stores them for Ansible)",
@@ -410,6 +424,9 @@ class ProvisionerApp(tk.Tk):
                               "has a new host key: use Forget host key before testing it again.",
                   style="Muted.TLabel", wraplength=900).pack(anchor="w", pady=(8, 0))
         self._rebuild_ssh_tree()
+
+    def open_adopt(self):
+        AdoptDialog(self, ENV_PATH)
 
     def _ip_for(self, name):
         try:
@@ -687,23 +704,56 @@ class ProvisionerApp(tk.Tk):
         ttk.Label(frame, text=f"File: {ENV_PATH}. Changes take effect for the other tabs as soon as you save.",
                   style="Muted.TLabel", wraplength=900).pack(anchor="w", pady=(2, 10))
 
-        form = ttk.Frame(frame)
-        form.pack(fill="x")
-        form.columnconfigure(1, weight=1)
         self.env_vars = {}
-        for row, (key, label, help_text) in enumerate(ENV_FIELDS):
+        info = {}
+        for key, label, help_text in ENV_FIELDS:
             var = tk.StringVar(value="")
             var.trace_add("write", self._mark_env_dirty)
             self.env_vars[key] = var
-            ttk.Label(form, text=label + ":").grid(row=row * 2, column=0, sticky="w", pady=(8, 0))
-            ttk.Entry(form, textvariable=var).grid(row=row * 2, column=1, sticky="ew", padx=8, pady=(8, 0))
-            if key == "IMAGE_PATH":
-                ttk.Button(form, text="Browse...", command=self._browse_image_env).grid(row=row * 2, column=2)
-            elif key == "IMAGER_PATH":
-                ttk.Button(form, text="Browse...", command=self._browse_imager_env).grid(row=row * 2, column=2)
-            elif key == "SSH_PUBLIC_KEY":
-                ttk.Button(form, text="Load from WSL", command=self.load_pubkey_from_wsl).grid(row=row * 2, column=2)
-            ttk.Label(form, text=help_text, style="Muted.TLabel").grid(row=row * 2 + 1, column=1, sticky="w", padx=8)
+            info[key] = (label, help_text)
+        placed = {k for _title, keys in ENV_SECTIONS for k in keys}
+        sections = list(ENV_SECTIONS)
+        leftovers = [k for k in self.env_vars if k not in placed]
+        if leftovers:
+            sections.append(("Other", leftovers))
+
+        for title, keys in sections:
+            box = ttk.LabelFrame(frame, text=title, padding=10)
+            box.pack(fill="x", pady=(8, 0))
+            box.columnconfigure(1, weight=1)
+            row = 0
+            for key in keys:
+                label, help_text = info[key]
+                var = self.env_vars[key]
+                ttk.Label(box, text=label + ":").grid(row=row, column=0, sticky="nw", pady=(6, 0))
+                if key == "PI_IPS":
+                    self.ip_fields = IpFields(box, self.env_vars)
+                    self.ip_fields.frame.grid(row=row, column=1, sticky="w", padx=8, pady=(4, 0))
+                    ttk.Button(box, text="Fill from Find IPs", command=self.fill_ips_from_found).grid(
+                        row=row, column=2, sticky="n", pady=(4, 0))
+                    ttk.Label(box, text="One field per Pi, in order. Leave all empty until the Pis have "
+                                        "booted, then use Find IPs on the SSH test tab.",
+                              style="Muted.TLabel").grid(row=row + 1, column=1, sticky="w", padx=8)
+                    row += 2
+                    continue
+                short = key in ENV_SHORT
+                cell = ttk.Frame(box)
+                cell.grid(row=row, column=1, sticky="ew", padx=8, pady=(6, 0))
+                entry = ttk.Entry(cell, textvariable=var, width=18 if short else 20)
+                if short:
+                    entry.pack(side="left")
+                    ttk.Label(cell, text=help_text, style="Muted.TLabel").pack(side="left", padx=10)
+                else:
+                    entry.pack(fill="x")
+                    ttk.Label(box, text=help_text, style="Muted.TLabel").grid(
+                        row=row + 1, column=1, sticky="w", padx=8)
+                if key == "IMAGE_PATH":
+                    ttk.Button(box, text="Browse...", command=self._browse_image_env).grid(row=row, column=2, pady=(6, 0))
+                elif key == "IMAGER_PATH":
+                    ttk.Button(box, text="Browse...", command=self._browse_imager_env).grid(row=row, column=2, pady=(6, 0))
+                elif key == "SSH_PUBLIC_KEY":
+                    ttk.Button(box, text="Load from WSL", command=self.load_pubkey_from_wsl).grid(row=row, column=2, pady=(6, 0))
+                row += 1 if short else 2
 
         buttons = ttk.Frame(frame)
         buttons.pack(fill="x", pady=(14, 4))
@@ -714,6 +764,7 @@ class ProvisionerApp(tk.Tk):
         self.env_note = tk.StringVar(value="")
         ttk.Label(frame, textvariable=self.env_note, wraplength=900).pack(anchor="w", pady=(6, 0))
         self._load_env_form()
+        self.ip_fields.rebuild()
 
     def _mark_env_dirty(self, *_):
         if not self._env_loading:
@@ -747,6 +798,10 @@ class ProvisionerApp(tk.Tk):
 
     def save_env_form(self):
         values = {key: var.get().strip() for key, var in self.env_vars.items()}
+        ip_problems = self.ip_fields.problems()
+        if ip_problems:
+            messagebox.showerror("Cannot save", "\n".join(ip_problems))
+            return
         errors, warnings = validate_values(values)
         if errors:
             messagebox.showerror("Cannot save", "\n".join(errors))
@@ -759,6 +814,13 @@ class ProvisionerApp(tk.Tk):
         self.env_dirty = False
         self.env_note.set("Saved to .env." + ("  Note: " + " ".join(warnings) if warnings else ""))
         self.log_message("Settings saved to .env")
+
+    def fill_ips_from_found(self):
+        if not self.found_ips:
+            self.env_note.set("No addresses found yet. Use Find IPs on the SSH test tab first.")
+            return
+        count = self.ip_fields.fill(self.found_ips)
+        self.env_note.set(f"Filled {count} address(es) from Find IPs. Click Save to keep them.")
 
     def _browse_image_env(self):
         path = filedialog.askopenfilename(
@@ -891,6 +953,7 @@ class ProvisionerApp(tk.Tk):
             self._render_tree(keep=self.tree.selection())
             self._rebuild_remote_checks()
             self.tools.rebuild_targets()
+            self.monitor.rebuild()
             self.header_text.set(self._header_label())
             changes.append(f"{len(names)} Pis ({names[0]} to {names[-1]})")
         for label, var, new_val, old_val in (
@@ -1182,6 +1245,12 @@ class ProvisionerApp(tk.Tk):
                     else:
                         self.env_note.set("Could not read the key: " + text +
                                           "  (create it in WSL with: ssh-keygen -t ed25519 -f ~/.ssh/pi_manager)")
+                elif kind == "metrics":
+                    self.monitor.show_sample(*value)
+                elif kind == "setupcheck":
+                    self.help.show_checks(value)
+                elif kind == "folders":
+                    self.tools.show_folders(*value)
                 elif kind == "scanerr":
                     if value != self._last_scan_err:
                         self._last_scan_err = value
