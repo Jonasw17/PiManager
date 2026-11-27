@@ -53,6 +53,25 @@ def have_sshpass(distro: str = "") -> bool:
     rc, _out = ssh_test.run_wsl(distro, "command -v sshpass", 20)
     return rc == 0
 
+def install_sshpass(distro: str = ""):
+    """Install sshpass inside WSL as root (no sudo password needed). Return (ok, message)."""
+    script = ("export DEBIAN_FRONTEND=noninteractive; "
+              "apt-get update -qq && apt-get install -y -qq sshpass")
+    cmd = (["wsl.exe"] + (["-d", distro] if distro else []) +
+           ["-u", "root", "bash", "-c", script])
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=240, stdin=subprocess.DEVNULL,
+                              creationflags=NO_WINDOW)
+    except FileNotFoundError:
+        return False, "wsl.exe not found"
+    except subprocess.TimeoutExpired:
+        return False, "timed out (does WSL have internet access?)"
+    out = ((proc.stdout or "") + (proc.stderr or "")).replace("\x00", "").strip()
+    if proc.returncode != 0:
+        last = out.splitlines()[-1] if out else "unknown error"
+        return False, last[:160]
+    return True, "installed"
 
 def _ssh_run(ip, username, key_path, distro, script, password=None, timeout=45):
     """Run a bash script on the Pi. Return (returncode, output)."""
@@ -116,7 +135,7 @@ def inspect_link_local(target, username, key_path, distro, password, pubkey, ins
     """Log in with Windows' ssh.exe (the only client that can use fe80:: addresses), read the Pi's
     details and optionally install the app's key. Return (True, info) or (False, message)."""
     target = target.strip()
-    if "%" not in target:
+    if ":" in target and "%" not in target:
         return False, ("A link-local address needs the interface number of the Ethernet adapter, for example "
                        "fe80::1234:5678%12. Pick the row from 'Find Pis on the network' or copy it from "
                        "'Diagnose connection'.")
@@ -217,11 +236,16 @@ def inspect(ip, username, key_path, distro, password="", pubkey="", install_key=
         status, hint = ssh_test.classify(rc, out)
         if status == "Host key problem":
             return False, f"{status}: {hint}"
+        if status in ("Timed out", "No route") and password:
+            return inspect_link_local(ip, username, key_path, distro, password, pubkey, install_key)
         if not password:
             return False, (f"The app's key is not accepted there ({status}). Enter the password of that "
                            "user to log in once and install the key.")
         if not have_sshpass(distro):
-            return False, "sshpass is not installed in WSL. Run in Ubuntu: sudo apt install sshpass -y"
+            ok_i, msg_i = install_sshpass(distro)
+            if not ok_i or not have_sshpass(distro):
+                return False, ("sshpass is not installed in WSL and the automatic install failed: "
+                               + msg_i + ". Run in Ubuntu: sudo apt install sshpass -y")
         rc, out = _ssh_run(ip, username, key_path, distro, INFO_SCRIPT, password=password)
         if rc == 5 or "permission denied" in out.lower():
             return False, "Wrong user name or password."
