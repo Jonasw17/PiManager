@@ -12,6 +12,8 @@ import ipaddress
 import shlex
 import subprocess
 import time
+import threading
+
 from pathlib import Path
 
 from . import netconfig, netscan, ssh_test, winssh
@@ -37,6 +39,7 @@ chmod 600 ~/.ssh/authorized_keys
 echo KEYOK
 """
 
+_SSHPASS_LOCK = threading.Lock()
 
 _TRACE = Path(__file__).resolve().parent.parent / "logs" / "connect-debug.log"
 
@@ -241,11 +244,12 @@ def inspect(ip, username, key_path, distro, password="", pubkey="", install_key=
         if not password:
             return False, (f"The app's key is not accepted there ({status}). Enter the password of that "
                            "user to log in once and install the key.")
-        if not have_sshpass(distro):
-            ok_i, msg_i = install_sshpass(distro)
-            if not ok_i or not have_sshpass(distro):
-                return False, ("sshpass is not installed in WSL and the automatic install failed: "
-                               + msg_i + ". Run in Ubuntu: sudo apt install sshpass -y")
+        with _SSHPASS_LOCK:
+            if not have_sshpass(distro):
+                ok_i, msg_i = install_sshpass(distro)
+                if not ok_i or not have_sshpass(distro):
+                    return False, ("sshpass is not installed in WSL and the automatic install failed: "
+                                   + msg_i + ". Run in Ubuntu: sudo apt install sshpass -y")
         rc, out = _ssh_run(ip, username, key_path, distro, INFO_SCRIPT, password=password)
         if rc == 5 or "permission denied" in out.lower():
             return False, "Wrong user name or password."
@@ -295,3 +299,32 @@ def plan_add(settings, hostname: str, ip: str):
     return ({"PI_COUNT": str(len(names) + 1), "PI_HOSTNAMES": ",".join(names + [host]),
              "PI_IPS": ",".join(ips + [ip])},
             f"Add {host} ({ip}) as Pi number {len(names) + 1}.")
+
+def plan_add_many(settings, pairs):
+    """pairs: [(hostname, ip), ...]. Return (updates dict, description) or raise ValueError."""
+    names = list(settings.device_names)
+    ips = list(settings.ips)
+    if ips and len(ips) != len(names):
+        raise ValueError("PI_IPS does not list an address for every Pi. Fix that on the Settings tab first.")
+    placeholder = not ips
+    if placeholder:
+        names, ips = [], []
+    new_names, new_ips = [], []
+    for hostname, ip in pairs:
+        host = netconfig.validate_hostname(hostname)
+        ipaddress.ip_address(ip)
+        if host in names or host in new_names:
+            raise ValueError(f"{host} is already in the list (or two devices have the same hostname).")
+        if ip in ips or ip in new_ips:
+            raise ValueError(f"The address {ip} is already in the list.")
+        new_names.append(host)
+        new_ips.append(ip)
+    if len(names) + len(new_names) > 99:
+        raise ValueError("The list is full (99 Pis).")
+    all_names = names + new_names
+    updates = {"PI_COUNT": str(len(all_names)), "PI_HOSTNAMES": ",".join(all_names),
+               "PI_IPS": ",".join(ips + new_ips)}
+    text = (f"Add {len(new_names)} Pi(s) as numbers {len(names) + 1} to {len(all_names)}." if not placeholder
+            else f"No addresses are stored yet, so the list will contain only these {len(new_names)} Pi(s). "
+                 "The placeholder names are replaced.")
+    return updates, text

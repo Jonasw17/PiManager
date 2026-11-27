@@ -183,6 +183,7 @@ class ProvisionerApp(tk.Tk):
         self.after(150, self._drain_events)
         self.after(2000, self._poll_env)
         self.after(4000, self._poll_usb)
+        self.after(1200, self._check_wslconfig)
 
     def _pack_tree(self, tree, box, **pack):
         bar = ttk.Scrollbar(box, orient="vertical", command=tree.yview)
@@ -232,6 +233,10 @@ class ProvisionerApp(tk.Tk):
 
         except Exception:
             pass
+
+    def _check_wslconfig(self):
+        from provisioning import wslconfig
+        wslconfig.offer(self, CONFIG)
 
     def toggle_theme(self):
         mode = "light" if self.theme_mode == "dark" else "dark"
