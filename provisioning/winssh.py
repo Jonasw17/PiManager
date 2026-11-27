@@ -50,14 +50,23 @@ def run(target: str, username: str, remote: str, password: str, timeout: int = 4
                "-o", "PubkeyAuthentication=no", "-o", "NumberOfPasswordPrompts=1",
                "-o", "ConnectTimeout=8", f"{username}@{target}", remote]
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                  timeout=timeout, stdin=subprocess.DEVNULL, env=env,
-                                  creationflags=NO_WINDOW)
-        except subprocess.TimeoutExpired:
-            return 124, "timed out"
+            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                                    errors="replace", env=env, creationflags=NO_WINDOW)
         except OSError as exc:
             return 127, str(exc)
-        return proc.returncode, ((proc.stdout or "") + (proc.stderr or "")).replace("\x00", "")
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            # Kill ssh.exe and everything it started, so no child keeps the pipes open.
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                           capture_output=True, creationflags=NO_WINDOW)
+            try:
+                proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            return 124, "timed out"
+        return proc.returncode, ((out or "") + (err or "")).replace("\x00", "")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

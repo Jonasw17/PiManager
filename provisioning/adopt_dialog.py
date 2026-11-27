@@ -140,7 +140,14 @@ class AdoptDialog(tk.Toplevel):
         self.note.set("Connecting...")
         args = (ip, user, s.ssh_private_key_path, s.wsl_distro, self.password.get(),
                 s.ssh_public_key, bool(self.install_key.get()))
-        threading.Thread(target=lambda: self.queue.put(adopt.inspect(*args)), daemon=True).start()
+        def work():
+            try:
+                result = adopt.inspect(*args)
+            except Exception as exc:
+                result = (False, "Unexpected error: " + str(exc))
+            adopt._trace("result queued: %s" % (result[0],))
+            self.queue.put(result)
+        threading.Thread(target=work, daemon=True).start()
 
     def scan(self):
         if self.scanning:
@@ -218,34 +225,35 @@ class AdoptDialog(tk.Toplevel):
         if not self.winfo_exists():
             return
         try:
-            item = self.queue.get_nowait()
+            self._handle(self.queue.get_nowait())
         except queue.Empty:
-            self.after(150, self._poll)
-            return
-        if item[0] == "scan":
-            self._show_scan(item[1], item[2])
-            self.after(150, self._poll)
-            return
-        if item[0] == "dhcp":
-            self._show_dhcp(item[1], item[2])
-            self.after(150, self._poll)
-            return
-        if item[0] == "diag":
-            self._show_diag(item[1])
-            self.after(150, self._poll)
-            return
-        if item[0] == "temp":
-            self._show_temp(*item[1:])
-            self.after(150, self._poll)
-            return
-        ok, data = item
-        self.busy = False
-        self.connect_button.state(["!disabled"])
-        if not ok:
-            self.note.set(data)
-        else:
-            self._show(data)
+            pass
+        except Exception as exc:
+            self.busy = False
+            self.connect_button.state(["!disabled"])
+            self.note.set("Internal error: " + str(exc))
         self.after(150, self._poll)
+
+    def _handle(self, item):
+        if item is None:
+            raise ValueError("the connect step returned nothing")
+        kind = item[0]
+        if kind == "scan":
+            self._show_scan(item[1], item[2])
+        elif kind == "dhcp":
+            self._show_dhcp(item[1], item[2])
+        elif kind == "diag":
+            self._show_diag(item[1])
+        elif kind == "temp":
+            self._show_temp(*item[1:])
+        else:
+            ok, data = item
+            self.busy = False
+            self.connect_button.state(["!disabled"])
+            if not ok:
+                self.note.set(data)
+            else:
+                self._show(data)
 
     def _show(self, info):
         self.info = info

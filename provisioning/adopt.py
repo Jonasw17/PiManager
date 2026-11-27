@@ -11,6 +11,8 @@ import base64
 import ipaddress
 import shlex
 import subprocess
+import time
+from pathlib import Path
 
 from . import netconfig, netscan, ssh_test, winssh
 
@@ -35,6 +37,17 @@ chmod 600 ~/.ssh/authorized_keys
 echo KEYOK
 """
 
+
+_TRACE = Path(__file__).resolve().parent.parent / "logs" / "connect-debug.log"
+
+
+def _trace(msg):
+    try:
+        _TRACE.parent.mkdir(exist_ok=True)
+        with _TRACE.open("a", encoding="ascii", errors="replace") as handle:
+            handle.write(time.strftime("%H:%M:%S ") + msg + "\n")
+    except OSError:
+        pass
 
 def have_sshpass(distro: str = "") -> bool:
     rc, _out = ssh_test.run_wsl(distro, "command -v sshpass", 20)
@@ -114,7 +127,9 @@ def inspect_link_local(target, username, key_path, distro, password, pubkey, ins
                        "it). Enter the password of that user: the app logs in with Windows' ssh instead.")
     if "\n" in password or "\r" in password:
         return False, "The password cannot contain line breaks."
+    _trace("login start")
     rc, out = winssh.run(target, username, _wrap(INFO_SCRIPT), password)
+    _trace("login done rc=%s" % rc)
     info = parse_info(out) if rc == 0 else None
     if info is None:
         return False, winssh.explain(rc, out)
@@ -125,8 +140,10 @@ def inspect_link_local(target, username, key_path, distro, password, pubkey, ins
         rc, out = winssh.run(target, username, _wrap(script), password)
         if "KEYOK" not in out:
             return False, "Could not install the key on the Pi: " + winssh.explain(rc, out)
+    _trace("subnets start")
     # Can the app (WSL) reach the Pi's IPv4 address? Then the key can be verified.
     nets = netscan.local_subnets()[0]
+    _trace("subnets done")
     info["linklocal"] = True
     info["target"] = target
     info["method"] = "password (Windows ssh)"
@@ -134,6 +151,7 @@ def inspect_link_local(target, username, key_path, distro, password, pubkey, ins
     info["ip_used"] = ""
     info["reach_note"] = ""
     for _iface, addr in info.get("addresses", []):
+        _trace("check %s" % addr)
         hint = netscan.reach_hint(addr, nets)
         if hint and not ssh_test.check_port(addr, timeout=2.0):
             info["reach_note"] = hint
@@ -150,6 +168,10 @@ def inspect_link_local(target, username, key_path, distro, password, pubkey, ins
             rc2, out2 = _ssh_run(addr, username, key_path, distro, INFO_SCRIPT)
             info["key_ok"] = rc2 == 0 and parse_info(out2) is not None
         break
+    _trace("loop finished")
+    if not info["addresses"]:
+        info["reach_note"] = "The Pi has no IPv4 address at all."
+    return True, info
 
 
 def switch_to_dhcp(target, username, password):
