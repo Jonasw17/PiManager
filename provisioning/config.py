@@ -4,11 +4,13 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
+import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ENV_FILE = ROOT / ".env"
+TEMP_PIS = []
 
 VALID_KEY_PREFIXES = ("ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-")
 
@@ -77,7 +79,7 @@ class Settings:
         return [f"{self.hostname_prefix}-{i:02d}" for i in range(1, self.count + 1)]
 
 
-def load_settings(path: Path = ENV_FILE) -> Settings:
+def load_settings(path: Path = ENV_FILE, with_temp: bool = True) -> Settings:
     env = load_env(path)
     try:
         count = int(env.get("PI_COUNT", "6"))
@@ -107,6 +109,21 @@ def load_settings(path: Path = ENV_FILE) -> Settings:
         prefix_len=prefix_len,
     )
 
+def _with_temp(settings: Settings) -> Settings:
+    """Append the session-only Pis to the list. The file on disk is not touched."""
+    if not TEMP_PIS:
+        return settings
+    names = settings.device_names
+    if len(settings.ips) != len(names):
+        return settings
+    extra = [(h, i) for h, i in TEMP_PIS if h not in names and i not in settings.ips]
+    if not extra:
+        return settings
+    return dataclasses.replace(
+        settings,
+        count=min(len(names) + len(extra), 99),
+        hostnames=names + [h for h, _i in extra],
+        ips=list(settings.ips) + [i for _h, i in extra])
 
 def write_inventory(settings: Settings, path: Path) -> Path:
     """Generate the Ansible inventory from .env so there is one source of truth."""

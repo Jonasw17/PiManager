@@ -493,9 +493,11 @@ class ProvisionerApp(tk.Tk):
                              daemon=True).start()
 
     def save_found_ips(self):
+        base = load_settings(ENV_PATH, with_temp=False)
+        known = dict(zip(base.device_names, base.ips))
         ips, missing = [], []
-        for name in self.device_names:
-            ip = self.found_ips.get(name) or self._ip_for(name)
+        for name in base.device_names:
+            ip = self.found_ips.get(name) or known.get(name)
             if ip:
                 ips.append(ip)
             else:
@@ -681,15 +683,20 @@ class ProvisionerApp(tk.Tk):
 
     def _net_save(self, name, what, new):
         try:
+            base = load_settings(ENV_PATH, with_temp=False)
+            base_names = base.device_names
+            if name not in base_names:
+                self.log_message(f"{name} is a temporary Pi, so the change was not saved to .env.")
+                return
             if what == "hostname":
-                names = list(self.device_names)
+                names = list(base_names)
                 names[names.index(name)] = new
                 update_env_file(ENV_PATH, {"PI_HOSTNAMES": ",".join(names)})
             elif what == "ip":
-                ips = list(self.settings.ips)
-                if len(ips) != len(self.device_names):
+                ips = list(base.ips)
+                if len(ips) != len(base_names):
                     raise ValueError("PI_IPS does not list every Pi. Update it by hand.")
-                ips[self.device_names.index(name)] = new
+                ips[base_names.index(name)] = new
                 update_env_file(ENV_PATH, {"PI_IPS": ",".join(ips)})
         except Exception as exc:
             self.log_message(f"Could not save the change to .env: {exc}")

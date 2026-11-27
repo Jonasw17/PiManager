@@ -6,6 +6,8 @@ import threading
 import tkinter as tk
 from tkinter import ttk, messagebox
 
+from provisioning import adopt, netscan, netconfig
+from provisioning.config import update_env_file, load_settings, TEMP_PIS
 from provisioning import adopt, netscan
 from provisioning.config import update_env_file
 
@@ -29,6 +31,7 @@ class AdoptDialog(tk.Toplevel):
         self.user = tk.StringVar(value=s.username)
         self.password = tk.StringVar()
         self.install_key = tk.BooleanVar(value=bool(s.ssh_public_key))
+        self.temp_only = tk.BooleanVar(value=True)
         self.result = {k: tk.StringVar(value="-") for k in ("host", "model", "os", "addresses", "sudo", "key")}
         self.note = tk.StringVar(value="")
         self.temp_text = tk.StringVar(value="Add temporary PC address")
@@ -73,6 +76,8 @@ class AdoptDialog(tk.Toplevel):
             self.install_key.set(False)
             ttk.Label(form, text="No SSH public key in the settings yet (use Load from WSL).",
                       style="Warn.TLabel").grid(row=4, column=1, sticky="w", padx=8)
+        ttk.Checkbutton(form, text="Temporary: only for this session, do not save to .env",
+                        variable=self.temp_only).grid(row=5, column=1, sticky="w", padx=8, pady=(2, 0))
         ip_entry.focus_set()
 
         found = ttk.LabelFrame(body, text="Devices with SSH on this network", padding=6)
@@ -324,21 +329,46 @@ class AdoptDialog(tk.Toplevel):
     def add(self):
         if not self.info:
             return
+        temp = bool(self.temp_only.get())
+        ip = self.info["ip_used"]
         try:
-            updates, text = adopt.plan_add(self.app.settings, self.info["host"], self.info["ip_used"])
+            base = load_settings(self.env_path, with_temp=False)
+            updates, text = adopt.plan_add(base, self.info["host"], ip)
+            host = netconfig.validate_hostname(self.info["host"])
+            if temp:
+                if not base.ips:
+                    raise ValueError("Fill in the addresses of the other Pis first, "
+                                     "or untick 'Temporary' to replace the placeholder list.")
+                if any(h == host or i == ip for h, i in TEMP_PIS):
+                    raise ValueError(f"{host} is already added for this session.")
         except ValueError as exc:
             messagebox.showerror("Cannot add", str(exc), parent=self)
             return
         extra = ("\n\nWarnings:\n- " + "\n- ".join(self.warnings)) if getattr(self, "warnings", None) else ""
-        if not messagebox.askyesno("Add to Pi list", text + extra + "\n\nSave this to .env?", parent=self):
+        if temp:
+            question = (f"Add {host} ({ip}) for this session only?\n\nIt is NOT written to .env "
+                        "and is gone when the app closes." + extra)
+        else:
+            question = text + extra + "\n\nSave this to .env?"
+        if not messagebox.askyesno("Add to Pi list", question, parent=self):
             return
-        try:
-            update_env_file(self.env_path, updates)
-        except Exception as exc:
-            messagebox.showerror("Could not save .env", str(exc), parent=self)
-            return
-        self.app.log_message("Added existing Pi to .env: " + text)
-        self.note.set("Saved. The Pi list reloads in a moment. " + text)
+        if temp:
+            TEMP_PIS.append((host, ip))
+            try:
+                self.app._apply_settings(load_settings(self.env_path))
+            except Exception as exc:
+                messagebox.showerror("Could not update the list", str(exc), parent=self)
+                return
+            self.app.log_message(f"Added {host} ({ip}) for this session only (not in .env).")
+            self.note.set(f"Added {host} for this session. It is not saved to .env.")
+        else:
+            try:
+                update_env_file(self.env_path, updates)
+            except Exception as exc:
+                messagebox.showerror("Could not save .env", str(exc), parent=self)
+                return
+            self.app.log_message("Added existing Pi to .env: " + text)
+            self.note.set("Saved. The Pi list reloads in a moment. " + text)
         self.add_button.state(["disabled"])
 
     def toggle_temp(self):
