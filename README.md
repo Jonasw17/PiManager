@@ -1,28 +1,69 @@
 # Raspberry Pi Provisioning Manager (starter)
 
-A Windows desktop starter app for provisioning six Raspberry Pi 4 devices.
-It supports USB image writing and remote configuration over Ethernet.
+A Windows desktop app (Python and Tkinter, no third-party packages) for provisioning and managing
+Raspberry Pi 4 devices. The default is six Pis (pi-01 to pi-06), but the count is configurable from 1 to 99.
+
+It can:
+
+- write Raspberry Pi OS Lite to USB drives with first-boot (cloud-init) settings,
+- configure the running Pis over Ethernet with Ansible (through WSL),
+- test SSH, find the Pis on the network, and adopt Pis that already work,
+- send and delete files, list folders and manage packages on all Pis,
+- change hostname or IP address of a running Pi,
+- monitor RAM, CPU temperature, core voltage and power status, with CSV logging.
 
 ## Important scope and safety notes
 
 - This is a starter implementation, not a validated production flasher.
 - Flashing permanently erases the selected physical disk.
-- The app only lists Windows disks whose BusType is USB and blocks disks Windows marks as system/boot.
-- **Always verify the displayed disk number, model and capacity before flashing.**
+- The app only lists Windows disks whose BusType is USB. Disks that Windows marks as system/boot, and disks
+  smaller than 8 GiB, are shown as BLOCKED and cannot be flashed.
+- **Always verify the displayed disk number, model and capacity before flashing.** Flashing needs two
+  confirmations (a Yes/No question and typing `ERASE`).
 - Use a dedicated powered USB 3 hub. Start by testing one spare USB drive and one Pi.
-- The CLI command uses Windows physical-drive notation (`\\.\PhysicalDriveN`). Confirm this works with your installed Raspberry Pi Imager build before a six-drive batch.
-- The starter expects a current Raspberry Pi OS Lite Trixie image that supports Raspberry Pi Imager 2.x cloud-init customisation. Imager's CLI documents `--cloudinit-userdata`.
-- Use Raspberry Pi Imager 2.x. Older Imager releases do not understand the newer `cloudinit-rpi` customisation format used by current Trixie images.
-- The app currently flashes selected drives sequentially for safer initial testing. Parallel flashing can be added after the hub is tested.
+- The CLI command uses Windows physical-drive notation (`\\.\PhysicalDriveN`). Confirm this works with your
+  installed Raspberry Pi Imager build before a batch.
+- The starter expects a current Raspberry Pi OS Lite Trixie image that supports Raspberry Pi Imager 2.x
+  cloud-init customisation. Imager's CLI documents `--cloudinit-userdata`.
+- Use Raspberry Pi Imager 2.x. Older Imager releases do not understand the newer `cloudinit-rpi` customisation
+  format used by current Trixie images.
+- The app flashes the selected drives one after the other for safer initial testing. Parallel flashing can be
+  added after the hub is tested.
+
+## Project layout
+
+```
+main.py               The app (start it with run.bat)
+run.bat               Starts the app without a console window
+.env                  Your settings (created on first start, never commit it)
+env.example           Template for .env (the app also creates a default .env by itself)
+config/
+  profile.yaml        Package lists (install and remove) for all Pis
+  ui.json             Remembered theme (light or dark)
+  devices.yaml        Not read by the current code
+provisioning/         The Python modules (see the sections below)
+remote/               Ansible playbooks: site.yml, packages.yml, transfer.yml, remove.yml
+generated/            Created by the app: inventory.ini and the per-Pi cloud-init files
+logs/                 flash-<name>.log, ansible.log, crash.log, metrics/<name>.csv
+```
+
+`generated/`, `logs/`, `.venv/` and `.env` are listed in `.gitignore`.
 
 ## 1. Install prerequisites
 
-1. Install Python 3.11+ on Windows.
+1. Install Python 3.11+ on Windows (with the Tcl/Tk option, which is on by default).
 2. Install Raspberry Pi Imager 2.x: https://www.raspberrypi.com/software/
 3. Install WSL2 Ubuntu from an elevated PowerShell:
    `wsl --install -d Ubuntu`
 4. In Ubuntu:
    `sudo apt update && sudo apt install ansible openssh-client -y`
+5. Optional: `sudo apt install sshpass -y`. It is needed only for **Add existing Pi** when the Pi has to be
+   logged in to once with a password. The app tries to install it automatically if it is missing.
+6. Optional: the Windows OpenSSH Client (Settings > Apps > Optional features). It is needed only for Pis that
+   have no IPv4 address (see section 11).
+
+The **Help and setup** tab contains the same steps with copy buttons, and a **Run setup check** button that
+tests all of this for you.
 
 ## 2. Prepare SSH keys
 
@@ -33,12 +74,13 @@ ssh-keygen -t ed25519 -f ~/.ssh/pi_manager
 cat ~/.ssh/pi_manager.pub
 ```
 
-Copy the **public** key line into the app's SSH public key field.
+Use an empty passphrase so Ansible can log in unattended. In the app, open the **Settings (.env)** tab and click
+**Load from WSL** next to SSH public key (or paste the **public** line yourself), then click Save.
 Keep `~/.ssh/pi_manager` private. Do not share it or commit it to Git.
 
 ## 3. Install and run the app
 
-From PowerShell in this folder:
+The easiest way is to double-click `run.bat` (see section 9). From PowerShell in this folder:
 
 ```powershell
 python -m venv .venv
@@ -46,72 +88,85 @@ python -m venv .venv
 python main.py
 ```
 
-No third-party Python packages are required by the current GUI.
+No third-party Python packages are required. The app asks for Administrator rights itself (UAC prompt) because
+Raspberry Pi Imager cannot write to physical disks otherwise. If you decline, the status bar warns that
+flashing will fail (WinError 740); everything except flashing and the temporary PC address still works.
 
-If Windows cannot find `rpi-imager.exe`, add its full executable path to PATH or adapt `find_imager()` in `provisioning/flasher.py`.
+On the first start the app creates a default `.env` and opens the Help and setup tab. Settings can be edited on
+the Settings tab or by hand in `.env`. The app notices changes to `.env` on disk within a couple of seconds and
+reloads them. Real environment variables take precedence over the file.
+
+If Windows cannot find `rpi-imager.exe`, set **Imager executable** on the Settings tab (IMAGER_PATH) or add the
+folder to PATH.
 
 ## 4. Flashing workflow
 
 1. Download a current **Raspberry Pi OS Lite (64-bit)** image for Raspberry Pi 4.
 2. Connect one test USB drive.
-3. Start the app and refresh USB drives.
-4. Assign the drive to `pi-01`.
-5. Select the local image file and paste the WSL public SSH key.
-6. Select the drive and choose **Flash selected**.
-7. Review the physical disk number/model/capacity and type `ERASE`.
-8. Boot the Pi with Ethernet connected.
-9. Repeat for the other five drives.
+3. Start the app, open **USB flashing** and select the image file.
+4. Check the Linux username and the SSH public key (both come from the Settings tab).
+5. The drive list refreshes automatically when you plug a drive in. Assign the drive to `pi-01`.
+6. Select the drive and choose **Flash selected** (or **Flash all assigned** for several drives).
+7. Review the physical disk number/model/capacity, confirm, and type `ERASE`.
+8. Boot the Pi with Ethernet connected. Give the first boot a few minutes.
+9. Repeat for the other drives.
 
-The cloud-init file sets each hostname (`pi-01` through `pi-06`), creates the same Linux user, installs a common baseline and adds your SSH public key. Password SSH login is disabled.
+For every Pi the app writes `generated/<name>-user-data`. The cloud-init file sets the hostname, creates the
+Linux user with passwordless sudo, installs the SSH public key, disables password SSH login and installs the
+packages from the **install list in `config/profile.yaml`** (a built-in default list is used if that list is
+empty). Package names are validated before they are written.
 
-If your chosen image does not apply the supplied cloud-init user-data, stop and use Raspberry Pi Imager's GUI customisation for the initial account/SSH setup, then use the app's Ansible workflow. Do not assume first-boot configuration succeeded until SSH access is verified.
+If your chosen image does not apply the supplied cloud-init user-data, stop and use Raspberry Pi Imager's GUI
+customisation for the initial account/SSH setup, then use the app's Ansible workflow. Do not assume first-boot
+configuration succeeded until SSH access is verified (SSH test tab).
 
 **Eject:** after flashing, select the drives and click **Eject selected**. The app flushes cached writes and asks
 Windows to eject each drive, the same request as the tray icon. When it says "Safe to unplug" the drive can be
 removed. If something still uses the drive, the message names the program. Windows system/boot disks are refused.
 
+Each flash writes its Imager output to `logs/flash-<name>.log`.
+
 ## 5. Ethernet and remote configuration
 
-For reliable management, create DHCP reservations in your router for the six Pis. This keeps addresses stable without hardcoding static addresses on the Pis.
+For reliable management, create DHCP reservations in your router for the Pis. This keeps addresses stable
+without hardcoding static addresses on the Pis. Alternatively, use Windows Internet Connection Sharing on the
+Ethernet adapter (addresses like 192.168.137.x) and the **Find IPs** button.
 
-Edit `remote/inventory.ini` with the actual reserved IP addresses. The sample `192.168.1.x` addresses are placeholders.
+Put the addresses in `PI_IPS` (Settings tab: one field per Pi, in order). The Ansible inventory is **generated
+from `.env`** into `generated/inventory.ini` every time you run a playbook from the app, so there is no
+`remote/inventory.ini` to edit.
 
-The app's remote tab calls Ansible inside WSL. The project directory must be accessible from WSL under `/mnt/<drive>/...`.
+The **Remote configuration** tab runs `remote/site.yml` through WSL on the ticked Pis (**Configure selected**
+or **Configure all**): apt update, a full `dist` upgrade, the package lists from `config/profile.yaml`, and the
+`~/projects` folder. Ansible output is shown in the Activity log and appended to `logs/ansible.log`. Only one
+Ansible run can be active at a time. The project folder must be on a local drive, because WSL reaches it under
+`/mnt/<drive>/...` (network UNC paths are not supported).
 
-Test SSH manually from WSL first:
+Test SSH manually from WSL first if you like:
 
 ```bash
 ssh -i ~/.ssh/pi_manager pi@<PI_IP>
 ```
 
-Then test Ansible:
+Command line equivalent (after the app has generated the inventory at least once):
 
 ```bash
 cd remote
-ansible all -i inventory.ini -m ping
+ansible all -i ../generated/inventory.ini -m ping
+ansible-playbook -i ../generated/inventory.ini site.yml -e @../config/profile.yaml --forks 6
 ```
 
-Run the playbook:
+## 6. SSH test tab
 
-```bash
-ansible-playbook -i inventory.ini site.yml --forks 6
-```
-
-## 6. Suggested next development steps
-
-- Add proper device discovery (mDNS and router/DHCP lease integration).
-- Add a live GUI log panel and per-device progress bars.
-- Add profile-driven package/repository/service deployment.
-- Add a dry-run mode and preflight validation for every target.
-- Add per-device SSH reachability checks before running Ansible.
-- Add parallel USB flashing only after testing hub/controller bandwidth and drive stability.
-
-## Troubleshooting
-
-- **No USB disks listed:** run PowerShell as Administrator and check `Get-Disk`.
-- **Imager access denied:** close Explorer windows using the drive, run the app as Administrator, and retry.
-- **WSL cannot find Ansible:** open Ubuntu and install it with `sudo apt install ansible`.
-- **SSH fails:** confirm Ethernet link, DHCP lease, hostname/IP, SSH key and that first-boot setup completed.
+- **Test all / Test selected** checks port 22 from Windows, then logs in through WSL with the same key and
+  options Ansible uses, and reports hostname, cloud-init status and whether the Pi has internet.
+- **Find IPs** looks up `<name>.mshome.net`, the names Windows Internet Connection Sharing registers.
+  **Save found IPs to .env** stores them in `PI_IPS` (it asks for the missing ones if some were not found).
+  On the Settings tab, **Fill from Find IPs** copies the same results into the IP fields.
+- **Forget host key (selected)** is needed after a Pi was re-flashed, because it gets a new host key.
+- **Trust unknown host keys on first connection** stores new host keys for Ansible.
+- When this PC has an address in the same /24 as a Pi, the app passes `-o BindAddress=...` to ssh so the right
+  adapter address is used (useful with several addresses on one adapter or with mirrored WSL networking).
 
 ## 7. Files and packages tab
 
@@ -126,8 +181,9 @@ ansible-playbook -i inventory.ini site.yml --forks 6
 - Applying the lists only installs what is missing and removes what is listed for removal. Nothing that is
   already installed is reinstalled and no system upgrade is run (that stays in the full baseline run on the
   Remote configuration tab).
-- New files: `provisioning/profile.py`, `provisioning/remote.py`, `provisioning/tools_tab.py`,
-  `remote/packages.yml`, `remote/transfer.yml`. Changed: `main.py`, `provisioning/cloudinit.py`, `remote/site.yml`.
+- The `git_repositories` and `services` keys in `profile.yaml` are placeholders: nothing reads them yet.
+- Files: `provisioning/profile.py`, `provisioning/remote.py`, `provisioning/tools_tab.py`,
+  `provisioning/folders.py`, `remote/packages.yml`, `remote/transfer.yml`, `remote/remove.yml`.
 - Command line equivalent: `cd remote && ansible-playbook -i ../generated/inventory.ini packages.yml -e @../config/profile.yaml`
 
 ## 8. Appearance
@@ -138,42 +194,122 @@ your choice is remembered in `config/ui.json`. Colours and styles live in `provi
 ## 9. Running without PyCharm
 
 Double-click `run.bat`. It asks for Administrator rights (UAC) and opens only the app window, no console.
+It uses `.venv\Scripts\pythonw.exe` when a virtual environment exists, otherwise `pyw`.
 If something fails at start, an error dialog appears and the details go to `logs/crash.log`.
 The window resizes freely: tabs scroll when it is small, the lists grow when it is large, and the divider
 above the activity log can be dragged.
 
 ## 10. Settings tab and Help tab
 
-- The Settings tab is grouped into sections. Each Pi has its own IP field, labelled with its hostname, and
-  each field shows ok, invalid or duplicate. The values are still saved as one comma separated `PI_IPS`
-  line in `.env`. Saving is blocked when only some of the Pis have an address. **Fill from Find IPs**
-  copies the addresses found on the SSH test tab.
+- The Settings tab is grouped into sections: Account and SSH, Raspberry Pis, Static IP defaults and
+  Image and tools. Each Pi has its own IP field, labelled with its hostname, and each field shows ok, invalid
+  or duplicate. The values are still saved as one comma separated `PI_IPS` line in `.env`. Saving is blocked
+  when only some of the Pis have an address. **Fill from Find IPs** copies the addresses found on the SSH
+  test tab.
+- Other keys: `PI_HOSTNAMES` (optional explicit names, used only when the number of names equals `PI_COUNT`,
+  otherwise `<prefix>-01 ...` is used), and `PI_GATEWAY`, `PI_DNS`, `PI_PREFIX_LEN` (defaults for the static
+  IP form, see section 12). **Restore defaults** only fills the form; nothing is written until you click Save.
 - The **Help and setup** tab is the first-use guide (WSL, Ansible, SSH key, flashing, finding the Pis) with
   copy buttons for the commands. **Run setup check** tests administrator rights, Imager, WSL, Ansible,
-  the SSH client and key, and whether WSL can see the project folder. The tab opens by itself the first
-  time the app creates a `.env`.
-- New files: `provisioning/ip_fields.py`, `provisioning/help_tab.py`, `provisioning/folders.py`.
-  Changed: `main.py`, `provisioning/config.py`, `provisioning/theme.py`, `provisioning/tools_tab.py`.
+  the SSH client and key, the public key in the settings, whether WSL can see the project folder, and
+  (optionally) sshpass. The tab opens by itself the first time the app creates a `.env`.
+- Files: `provisioning/config.py`, `provisioning/ip_fields.py`, `provisioning/help_tab.py`.
 
-## 11. Adding a running Pi and monitoring
+## 11. Adding a running Pi
 
-- **Add existing Pi...** (SSH test tab) connects to a Pi that already works, shows its hostname, model and
-  addresses and adds it to `PI_COUNT`, `PI_HOSTNAMES` and `PI_IPS`. If the app's key is not on that Pi, enter the
-  password once: the key is installed through `sshpass` in WSL (`sudo apt install sshpass -y`). The password is
-  passed through stdin only and is never stored or logged. It warns when the key, passwordless sudo or the user
-  name do not match what Ansible needs.
-- The Add existing Pi dialog accepts an IP address or a name (`name`, `name.local`, `name.mshome.net`). **Find Pis on
+- **Add existing Pi...** (SSH test tab) connects to Pis that already work, shows their hostname, model and
+  addresses and can add them to `PI_COUNT`, `PI_HOSTNAMES` and `PI_IPS`. You can select several devices
+  (Ctrl or Shift click, Ctrl+A) and connect to them in parallel (up to 4 at a time) with the same user name and
+  password. Results stay while the dialog is open.
+- If the app's key is not on a Pi, enter the password once: the key is installed through `sshpass` in WSL.
+  The password is passed through stdin only and is never stored or logged. The dialog warns when the key,
+  passwordless sudo or the user name do not match what Ansible needs.
+- The address field accepts an IP address or a name (`name`, `name.local`, `name.mshome.net`). **Find Pis on
   the network** scans the /24 networks of this PC for devices with port 22 open and marks Raspberry Pi hardware
-  addresses. **Diagnose connection** shows the addresses of the PC's adapters and any Raspberry Pi hardware that
-  answers on the cable (also with only an IPv6 link-local address), and says what to fix. A Pi that only has an IPv6 link-local address (`fe80::...%12`) cannot be reached from WSL. For that case the
+  addresses.
+- **Temporary: only for this session, do not save to .env** (ticked by default) adds the Pis to the list for
+  the current session only. They are gone when the app closes and `.env` is not touched. This needs the other
+  Pis to have addresses in `PI_IPS` already. Untick it to save the Pis to `.env` (when no addresses are stored
+  yet, the placeholder list is replaced by the added Pis).
+- **Diagnose connection** shows the addresses of the PC's adapters and any Raspberry Pi hardware that
+  answers on the cable (also with only an IPv6 link-local address), and says what to fix.
+- A Pi on another subnet (for example a fixed 192.168.0.x address) cannot be reached by this PC: use
+  **Add temporary PC address**, which adds an extra address to the PC's adapter (not persistent, gone after a
+  Windows restart, needs Administrator rights, removable with the same button). The Pis are not changed.
+- A Pi that only has an IPv6 link-local address (`fe80::...%12`) cannot be reached from WSL. For that case the
   app uses Windows' own `ssh.exe` (password through SSH_ASKPASS in that one process, never on a command line or
   on disk), reads the Pi's details, can install the key, and **Switch Pi to DHCP** sets the wired connection to
-  automatic so it gets a 192.168.137.x address. Needs the Windows OpenSSH Client. New files:
-  `provisioning/netscan.py`, `provisioning/winssh.py`.
-- **Monitoring** tab: RAM, CPU temperature, core voltage and the Pi's own power status (under-voltage,
-  throttling) per Pi. Start logging writes one CSV per Pi to `logs/metrics/<hostname>.csv` (files over 5 MB are
-  rolled to `<hostname>.old.csv`). The Pi 4 has no sensor for the 5 V input, so the core voltage and the
-  under-voltage flag are the available power indicators.
-- New files: `provisioning/adopt.py`, `provisioning/adopt_dialog.py`, `provisioning/metrics.py`,
-  `provisioning/monitor_tab.py`.
+  automatic so it gets a 192.168.137.x address. Needs the Windows OpenSSH Client.
+- Files: `provisioning/adopt.py`, `provisioning/adopt_dialog.py`, `provisioning/netscan.py`,
+  `provisioning/winssh.py`. A debug trace of the connect steps is written to `logs/connect-debug.log`.
 
+## 12. Network and hostname tab
+
+Changes the hostname or IP settings of one running Pi at a time, over SSH through WSL (needs passwordless sudo
+and NetworkManager, which current Raspberry Pi OS uses).
+
+- **Apply hostname** renames the Pi, updates `/etc/hosts` and tells cloud-init to keep the name. The new name is
+  saved to `PI_HOSTNAMES` in `.env`.
+- **Apply static IP** sets a fixed address, prefix length, gateway and DNS on the wired connection. The new
+  connection is activated a few seconds later so the SSH session can finish. The app then waits up to 60
+  seconds for the new address, tests the login and saves the address to `PI_IPS`. Gateway, DNS and prefix
+  defaults come from the Settings tab.
+- **Back to DHCP** switches the wired connection back to automatic. Use Find IPs afterwards and save the new
+  address.
+- Pis added only for this session are not saved to `.env`.
+- Try one Pi first. A wrong or duplicate address can make the Pi unreachable over the network.
+- File: `provisioning/netconfig.py`.
+
+## 13. WSL networking (mirrored mode)
+
+Pis on another subnet can be reached from Windows but not from WSL, so the SSH test, Ansible and monitoring
+time out for them. On Windows 11 22H2 or newer the app offers once (a few seconds after start) to add
+`networkingMode=mirrored` to `%UserProfile%\.wslconfig`. An existing file is saved as `.wslconfig.bak`, and
+nothing changes without your consent. Choose Yes to enable it (the app can restart WSL for you), No to be asked
+again next time, or Cancel to never ask again (remembered in `config/wslconfig_declined.txt`). If the file
+already sets a `networkingMode`, your choice is respected and nothing is offered. The setting applies to every
+WSL distro on this PC. File: `provisioning/wslconfig.py`.
+
+## 14. Monitoring
+
+- The **Monitoring** tab shows RAM, CPU temperature, core voltage and the Pi's own power status
+  (under-voltage, throttling) per Pi. **Read all now** and **Read selected** take a single reading and do not
+  write a file.
+- **Start logging** reads every Pi at the chosen interval (10 to 3600 seconds) and writes one CSV per Pi to
+  `logs/metrics/<hostname>.csv`, one row per reading, also when a Pi does not answer. Files over 5 MB are rolled
+  to `<hostname>.old.csv`.
+- Temperatures from 70 C are shown in orange and from 80 C in red. Only worsening problems are written to the
+  Activity log, so a long run does not flood it.
+- The Pi 4 has no sensor for the 5 V input, so the core voltage and the under-voltage flag are the available
+  power indicators.
+- Files: `provisioning/metrics.py`, `provisioning/monitor_tab.py`.
+
+## Troubleshooting
+
+- **App does not start:** an error dialog appears and details are in `logs/crash.log`. A message about
+  `init.tcl` means Tcl/Tk is missing from the Python install; reinstall Python with the tcl/tk option.
+- **No USB disks listed:** start the app as Administrator and check `Get-Disk` in PowerShell.
+- **WinError 740 or Imager access denied:** the app is not elevated. Start it with `run.bat`, close Explorer
+  windows using the drive, and retry.
+- **WSL cannot find Ansible:** open Ubuntu (wsl -d Ubuntu) and install it with `sudo apt install ansible`. Check the
+  **WSL distro** setting against `wsl -l -v`.
+- **Run setup check** on the Help tab shows what is missing.
+- **SSH fails:** confirm Ethernet link, DHCP lease, hostname/IP, SSH key and that first-boot setup completed.
+  After re-flashing a Pi use **Forget host key**.
+- **Port 22 not reachable:** the Pi is off, still booting, has another IP, or SSH is not running.
+- **Key rejected:** the Pi was flashed with a different public key. Flash again with the key shown on the
+  Settings tab, or use Add existing Pi to install the key with the password.
+- **Find Pis finds nothing:** click Diagnose connection in the Add existing Pi dialog. A Pi on a bare cable with
+  no DHCP server gets no normal address. Turn on Internet Connection Sharing for the Ethernet adapter, or use
+  your router.
+- **Timeouts only for some Pis:** they are probably on another subnet; see section 13 or the temporary PC
+  address in section 11.
+
+## 15. Possible next implementation steps if I got time
+
+- Add a dry-run mode and preflight validation for every target before an Ansible run.
+- Add per-device progress bars for flashing and Ansible runs.
+- Implement the `git_repositories` and `services` parts of the profile once you know what the Pis run.
+- Add parallel USB flashing only after testing hub/controller bandwidth and drive stability.
+- Add proper mDNS discovery and router/DHCP lease integration (the current discovery uses Windows name lookups,
+  a port 22 scan and the ARP table).
