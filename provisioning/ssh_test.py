@@ -147,3 +147,18 @@ def bind_opt(ip: str) -> str:
         if target in ipaddress.ip_network(f"{own}/24", strict=False):
             return f"-o BindAddress={own} "
     return ""
+
+def open_terminal(ip: str, username: str, key_path: str, distro: str = "", trust_new: bool = True):
+    """Open a new console window with an interactive ssh session (through WSL)."""
+    try:
+        ipaddress.ip_address(ip)
+    except ValueError:
+        raise ValueError(f"Invalid IP: {ip}") from None
+    if not USERNAME_RE.match(username or ""):
+        raise ValueError("Invalid username")
+    cmd = (f"ssh -i {key_arg(key_path)} {bind_opt(ip)}-o ConnectTimeout=10 "
+           + ("-o StrictHostKeyChecking=accept-new " if trust_new else "")
+           + f"{username}@{ip}; rc=$?; "
+           + '[ "$rc" -ne 0 ] && read -r -p "ssh exited with code $rc. Press Enter to close. " _')
+    subprocess.Popen(wsl_command(distro, cmd),
+                     creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))

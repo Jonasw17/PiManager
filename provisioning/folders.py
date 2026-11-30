@@ -10,14 +10,18 @@ from . import ssh_test
 
 SCRIPT = r"""shopt -s nullglob
 cd __PATH__ 2>/dev/null || { echo "ERROR: cannot open that folder (does it exist?)"; exit 1; }
-for d in */ __HIDDEN__; do
+for d in */ __HIDDEN_D__; do
   [ -d "$d" ] || continue
   size=$(du -sh -- "$d" 2>/dev/null | cut -f1)
   printf 'DIR\t%s\t%s\n' "${size:-?}" "$d"
 done
+for f in * __HIDDEN_F__; do
+  [ -f "$f" ] || continue
+  size=$(du -sh -- "$f" 2>/dev/null | cut -f1)
+  printf 'FILE\t%s\t%s\n' "${size:-?}" "$f"
+done
 echo END
 """
-
 
 def normalize_path(raw: str, username: str) -> str:
     """Turn ~/x into /home/<user>/x and clean the path. Raise ValueError if unusable."""
@@ -41,8 +45,9 @@ def list_folders(ip, username, key_path, distro, path, hidden=False):
         return False, f"Invalid IP: {ip}"
     if not ssh_test.USERNAME_RE.match(username or ""):
         return False, "Invalid username"
-    script = SCRIPT.replace("__PATH__", shlex.quote(path)).replace(
-        "__HIDDEN__", ".[!.]*/" if hidden else "")
+    script = (SCRIPT.replace("__PATH__", shlex.quote(path))
+              .replace("__HIDDEN_D__", ".[!.]*/" if hidden else "")
+              .replace("__HIDDEN_F__", ".[!.]*" if hidden else ""))
     b64 = base64.b64encode(script.encode("utf-8")).decode("ascii")
     remote = f"echo {b64} | base64 -d | bash"
     cmd = (f"ssh -i {ssh_test.key_arg(key_path)} -o BatchMode=yes {ssh_test.bind_opt(ip)}-o ConnectTimeout=6 "
@@ -55,11 +60,11 @@ def list_folders(ip, username, key_path, distro, path, hidden=False):
     if rc != 0 or "END" not in lines:
         status, hint = ssh_test.classify(rc, out)
         return False, f"{status}: {hint}"
-    rows = []
+    dirs, files = [], []
     for ln in lines:
-        if ln.startswith("DIR\t"):
-            parts = ln.split("\t", 2)
-            if len(parts) == 3:
-                rows.append((parts[2], parts[1]))
-    rows.sort(key=lambda r: r[0].lower())
-    return True, rows
+        parts = ln.split("\t", 2)
+        if len(parts) == 3 and parts[0] in ("DIR", "FILE"):
+            (dirs if parts[0] == "DIR" else files).append((parts[2], parts[1]))
+    dirs.sort(key=lambda r: r[0].lower())
+    files.sort(key=lambda r: r[0].lower())
+    return True, dirs + files

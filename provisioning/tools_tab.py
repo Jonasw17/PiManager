@@ -75,14 +75,14 @@ class ToolsTab:
                            "Deleted files cannot be recovered.",
                   style="Warn.TLabel", wraplength=900).grid(row=1, column=0, columnspan=3, sticky="w", pady=(6, 0))
 
-        fl = ttk.LabelFrame(f, text="3. Look at the folders on the Pis", padding=8)
+        fl = ttk.LabelFrame(f, text="3. Look at the folder's content on the Pis", padding=8)
         fl.pack(fill="x", pady=(0, 8))
         fl.columnconfigure(1, weight=1)
         ttk.Label(fl, text="Folder on the Pis:").grid(row=0, column=0, sticky="w")
         ttk.Entry(fl, textvariable=self.folder_path).grid(row=0, column=1, sticky="ew", padx=8)
-        ttk.Button(fl, text="List folders", command=self.list_folders, style="Accent.TButton").grid(
+        ttk.Button(fl, text="List folders and files", command=self.list_folders, style="Accent.TButton").grid(
             row=0, column=2)
-        ttk.Checkbutton(fl, text="Show hidden folders", variable=self.show_hidden).grid(
+        ttk.Checkbutton(fl, text="Show hidden folders and files", variable=self.show_hidden).grid(
             row=1, column=1, sticky="w", padx=8, pady=(4, 0))
         folder_box = ttk.Frame(fl)
         folder_box.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(6, 0))
@@ -102,6 +102,14 @@ class ToolsTab:
                            "delete field above. Nothing is changed on the Pis.",
                   style="Muted.TLabel", wraplength=900).grid(row=3, column=0, columnspan=3, sticky="w",
                                                              pady=(6, 0))
+
+        sv = ttk.LabelFrame(f, text="Services on the Pis", padding=8)
+        sv.pack(fill="x", pady=(0, 8))
+        ttk.Button(sv, text="Install and enable pi-health.service",
+                   command=self.enable_pi_health, style="Accent.TButton").pack(side="left")
+        ttk.Label(sv, text="Copies pi_health_logger.py and the unit file to the ticked Pis, then runs "
+                           "daemon-reload and enable --now. Logs go to /home/pi_health_logs.",
+                  style="Muted.TLabel", wraplength=600).pack(side="left", padx=10)
 
         pk = ttk.LabelFrame(f, text="4. Installed packages (config/profile.yaml)", padding=8)
         pk.pack(fill="both", expand=True)
@@ -271,11 +279,11 @@ class ToolsTab:
             tree.item(wait, values=(name, "FAILED: " + str(data), ""))
             self.app.log_message(f"Folders {name}: {data}")
         else:
-            rows = data or [("(no folders)", "")]
+            rows = data or [("(empty)", "")]
             for i, (folder, size) in enumerate(rows):
                 tree.insert("", at + i, iid=f"{name}|{i}", values=(name, folder, size))
             tree.delete(wait)
-            self.app.log_message(f"Folders {name}: {len(data)} folder(s) in {self._folder_base}")
+            self.app.log_message(f"Folders {name}: {len(data)} item(s) in {self._folder_base}")
         self.app.status.set("Folder listing finished")
 
     def _folder_pick(self, _event=None):
@@ -356,3 +364,9 @@ class ToolsTab:
         self.load_lists()
         self.quick.set("")
         self.app.run_playbook("packages.yml", names, {}, "Install " + ", ".join(new))
+
+    def enable_pi_health(self):
+        names = self._need_targets()
+        if names:
+            self.app.run_playbook("pi_health.yml", names, {},
+                                  "Install and enable pi-health.service")

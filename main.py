@@ -420,6 +420,9 @@ class ProvisionerApp(tk.Tk):
         ttk.Button(row, text="Save found IPs to .env", command=self.save_found_ips).pack(side="left", padx=8)
         ttk.Button(row, text="Forget host key (selected)", command=self.forget_selected_keys).pack(side="right")
         ttk.Button(row, text="Add existing Pi...", command=self.open_adopt).pack(side="right", padx=8)
+        row2 = ttk.Frame(frame)
+        row2.pack(fill="x", pady=(8, 0))
+        ttk.Button(row2, text="Open terminal (selected)", command=self.open_terminals).pack(side="left")
 
         self.trust_new = tk.BooleanVar(value=True)
         ttk.Checkbutton(frame, text="Trust unknown host keys on first connection (stores them for Ansible)",
@@ -534,6 +537,26 @@ class ProvisionerApp(tk.Tk):
                                               else f"could not forget host key: {r[1]}"))),
                 daemon=True).start()
 
+    def open_terminals(self):
+        names = self._ssh_targets(True)
+        if not names:
+            messagebox.showinfo("Select a Pi", "Select one or more rows first.")
+            return
+        if len(names) > 4 and not messagebox.askyesno(
+                "Many windows", f"This opens {len(names)} terminal windows. Continue?"):
+            return
+        s = self.settings
+        trust = bool(self.trust_new.get())
+        for name in names:
+            ip = self._ip_for(name)
+            if not ip:
+                self.log_message(f"{name}: no IP, cannot open a terminal.")
+                continue
+            try:
+                ssh_test.open_terminal(ip, s.username, s.ssh_private_key_path, s.wsl_distro, trust)
+                self.log_message(f"Opened a terminal to {name} ({ip}).")
+            except (OSError, ValueError) as exc:
+                self.log_message(f"{name}: could not open a terminal: {exc}")
 
     # ------------------------------------------------------------------
     # Network and hostname tab
@@ -1261,7 +1284,7 @@ class ProvisionerApp(tk.Tk):
                     self.monitor.show_sample(*value)
                 elif kind == "setupcheck":
                     self.help.show_checks(value)
-                elif kind == "folders":
+                elif kind == "folders and files":
                     self.tools.show_folders(*value)
                 elif kind == "scanerr":
                     if value != self._last_scan_err:

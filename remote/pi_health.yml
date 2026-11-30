@@ -1,0 +1,54 @@
+---
+# Installs the Pi Health Logger, then does the equivalent of:
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now pi-health.service
+- name: Install and enable pi-health.service
+  hosts: raspberry_pis
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Copy the logger script
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/pi_health_logger.py"
+        dest: /home/pi_health_logger.py
+        owner: root
+        group: root
+        mode: "0755"
+      register: script
+
+    - name: Create the log folder, owned by the service user
+      ansible.builtin.file:
+        path: /home/pi_health_logs
+        state: directory
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: "0755"
+
+    - name: Write the unit file
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/pi-health.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Pi Health Logger
+          After=multi-user.target
+
+          [Service]
+          ExecStart=/usr/bin/python3 /home/pi_health_logger.py
+          Restart=always
+          RestartSec=5
+          User={{ ansible_user }}
+
+          [Install]
+          WantedBy=multi-user.target
+      register: unit
+
+    - name: Reload systemd, enable the service and start (or restart after a change)
+      ansible.builtin.systemd:
+        name: pi-health.service
+        daemon_reload: true
+        enabled: true
+        state: "{{ 'restarted' if (script.changed or unit.changed) else 'started' }}"
