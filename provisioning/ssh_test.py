@@ -17,7 +17,7 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 REMOTE_COMMAND = (
     "hostname; cloud-init status 2>/dev/null | head -1; "
-    "ping -c1 -W2 deb.debian.org >/dev/null 2>&1 && echo internet=yes || echo internet=no"
+    "timeout 5 ping -c1 -W2 deb.debian.org >/dev/null 2>&1 && echo internet=yes || echo internet=no"
 )
 
 
@@ -59,13 +59,16 @@ def run_wsl(distro: str, shell_cmd: str, timeout: float):
     except FileNotFoundError:
         return 127, "wsl.exe not found"
     except subprocess.TimeoutExpired:
-        return 124, "timed out"
+        return 124, "wsl command timed out"
 
 
 def classify(rc: int, out: str):
     """Turn a failed ssh run into a short status and a hint."""
     low = out.lower()
     rules = [
+        (("wsl command timed out",),
+         "Slow answer",
+         "Login probably worked but the test command did not finish in time (slow DNS or a busy Pi)."),
         (("host key verification failed", "remote host identification has changed"),
          "Host key problem",
          "Pi was re-flashed or the IP changed hands. Use 'Forget host key', or tick 'Trust new host keys'."),
@@ -97,7 +100,7 @@ def ssh_login(ip: str, username: str, key_path: str, distro: str = "",
         return False, "Invalid IP", ip
     if not USERNAME_RE.match(username or ""):
         return False, "Invalid username", username or ""
-    cmd = (f"ssh -i {key_arg(key_path)} -o BatchMode=yes -o ConnectTimeout={int(timeout)} "
+    cmd = (f"ssh -i {key_arg(key_path)} -o BatchMode=yes {bind_opt(ip)}-o ConnectTimeout={int(timeout)} "
            + ("-o StrictHostKeyChecking=accept-new " if trust_new else "")
            + f"{username}@{ip} {shlex.quote(REMOTE_COMMAND)}")
     rc, out = run_wsl(distro, cmd, timeout * 2 + 15)
@@ -128,3 +131,19 @@ def read_public_key(private_key_path: str, distro: str = ""):
     if rc == 0 and line.startswith(KEY_PREFIXES):
         return True, line
     return False, (line or "Could not read the public key")[:200]
+
+def bind_opt(ip: str) -> str:
+    """Return '-o BindAddress=<own address> ' when this PC has an address in the same /24 as the Pi.
+    Needed when one adapter carries several addresses (mirrored WSL picks the wrong one)."""
+    try:
+        target = ipaddress.ip_address(ip)
+        infos = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
+    except (ValueError, OSError):
+        return ""
+    for own in sorted({i[4][0] for i in infos}):
+        addr = ipaddress.ip_address(own)
+        if addr.is_loopback or addr.is_link_local:
+            continue
+        if target in ipaddress.ip_network(f"{own}/24", strict=False):
+            return f"-o BindAddress={own} "
+    return ""

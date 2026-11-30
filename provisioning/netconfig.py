@@ -91,7 +91,7 @@ def _run_script(ip, username, key_path, distro, script, timeout=40):
         return False, "Invalid username"
     b64 = base64.b64encode(script.encode("ascii")).decode("ascii")
     remote = f"echo {b64} | base64 -d | sudo -n bash"
-    cmd = (f"ssh -i {ssh_test.key_arg(key_path)} -o BatchMode=yes -o ConnectTimeout=6 "
+    cmd = (f"ssh -i {ssh_test.key_arg(key_path)} -o BatchMode=yes {ssh_test.bind_opt(ip)}-o ConnectTimeout=6 "
            f"-o StrictHostKeyChecking=accept-new {username}@{ip} {shlex.quote(remote)}")
     rc, out = ssh_test.run_wsl(distro, cmd, timeout)
     lines = [l.strip() for l in out.splitlines()

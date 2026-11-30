@@ -104,7 +104,7 @@ def read_metrics(ip, username, key_path, distro, timeout=40) -> dict:
         return failed("Port 22 not reachable")
     b64 = base64.b64encode(SCRIPT.encode("ascii")).decode("ascii")
     remote = f"echo {b64} | base64 -d | bash"
-    cmd = (f"ssh -i {ssh_test.key_arg(key_path)} -o BatchMode=yes -o ConnectTimeout=6 "
+    cmd = (f"ssh -i {ssh_test.key_arg(key_path)} -o BatchMode=yes {ssh_test.bind_opt(ip)}-o ConnectTimeout=6 "
            f"-o StrictHostKeyChecking=accept-new {username}@{ip} {shlex.quote(remote)}")
     rc, out = ssh_test.run_wsl(distro, cmd, timeout)
     if rc != 0:

@@ -8,6 +8,8 @@ import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from provisioning.ssh_test import bind_opt
+
 ROOT = Path(__file__).resolve().parent.parent
 ENV_FILE = ROOT / ".env"
 TEMP_PIS = []
@@ -136,7 +138,9 @@ def write_inventory(settings: Settings, path: Path) -> Path:
         )
     lines = ["[raspberry_pis]"]
     for name, ip in zip(names, settings.ips):
-        lines.append(f"{name} ansible_host={ip}")
+        opt = bind_opt(ip).strip()
+        extra = f" ansible_ssh_common_args='{opt}'" if opt else ""
+        lines.append(f"{name} ansible_host={ip}{extra}")
     lines += [
         "",
         "[raspberry_pis:vars]",

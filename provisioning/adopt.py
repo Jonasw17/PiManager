@@ -80,7 +80,7 @@ def _ssh_run(ip, username, key_path, distro, script, password=None, timeout=45):
     """Run a bash script on the Pi. Return (returncode, output)."""
     b64 = base64.b64encode(script.encode("utf-8")).decode("ascii")
     remote = f"echo {b64} | base64 -d | bash"
-    tail = (f"-o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new "
+    tail = (f"{ssh_test.bind_opt(ip)}-o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new "
             f"{username}@{ip} {shlex.quote(remote)}")
     if password is None:
         shell = f"ssh -i {ssh_test.key_arg(key_path)} -o BatchMode=yes {tail}"

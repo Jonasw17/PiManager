@@ -45,7 +45,7 @@ def list_folders(ip, username, key_path, distro, path, hidden=False):
         "__HIDDEN__", ".[!.]*/" if hidden else "")
     b64 = base64.b64encode(script.encode("utf-8")).decode("ascii")
     remote = f"echo {b64} | base64 -d | bash"
-    cmd = (f"ssh -i {ssh_test.key_arg(key_path)} -o BatchMode=yes -o ConnectTimeout=6 "
+    cmd = (f"ssh -i {ssh_test.key_arg(key_path)} -o BatchMode=yes {ssh_test.bind_opt(ip)}-o ConnectTimeout=6 "
            f"-o StrictHostKeyChecking=accept-new {username}@{ip} {shlex.quote(remote)}")
     rc, out = ssh_test.run_wsl(distro, cmd, 90)
     lines = [ln.rstrip("\r") for ln in out.splitlines()]
