@@ -16,6 +16,7 @@ import csv
 import os
 import re
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -89,8 +90,12 @@ def run(cmd, timeout=3):
 
 
 def write_event(msg):
-    """Schrijf een regel naar de events-log (met fsync)."""
-    line = f"{now_str()} | {msg}\n"
+    """Write a line to the events log (with fsync)."""
+    try:
+        up = int(float(read_file("/proc/uptime").split()[0]))
+    except Exception:
+        up = 0
+    line = f"{now_str()} | up={up}s | {msg}\n"
     path = os.path.join(LOG_DIR, "events.log")
     with _events_lock:
         with open(path, "a") as f:
@@ -286,6 +291,7 @@ def kernel_watcher(stop):
 # ----------------------------------------------------------------------------
 def main():
     os.makedirs(LOG_DIR, exist_ok=True)
+    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     stop = threading.Event()
 
     boot_id = read_file("/proc/sys/kernel/random/boot_id").strip()[:8]

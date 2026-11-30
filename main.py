@@ -1296,6 +1296,8 @@ class ProvisionerApp(tk.Tk):
                     messagebox.showinfo("Eject drives", value)
         except queue.Empty:
             pass
+        except Exception as exc:
+            self.log_message(f"Event error: {type(exc).__name__}: {exc}")
         self.after(150, self._drain_events)
 
     def log_message(self, message):

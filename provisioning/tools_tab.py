@@ -264,7 +264,11 @@ class ToolsTab:
 
     def _folder_worker(self, gen, name, ip, path, hidden):
         s = self.app.settings
-        ok, data = folders.list_folders(ip, s.username, s.ssh_private_key_path, s.wsl_distro, path, hidden)
+        try:
+            ok, data = folders.list_folders(ip, s.username, s.ssh_private_key_path,
+                                            s.wsl_distro, path, hidden)
+        except Exception as exc:
+            ok, data = False, f"{type(exc).__name__}: {exc}"
         self.app.events.put(("folders", (gen, name, ok, data)))
 
     def show_folders(self, gen, name, ok, data):
