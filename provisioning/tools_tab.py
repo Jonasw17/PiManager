@@ -264,30 +264,37 @@ class ToolsTab:
 
     def _folder_worker(self, gen, name, ip, path, hidden):
         s = self.app.settings
+        folders._trace(f"worker start: {name}")
         try:
             ok, data = folders.list_folders(ip, s.username, s.ssh_private_key_path,
                                             s.wsl_distro, path, hidden)
         except Exception as exc:
             ok, data = False, f"{type(exc).__name__}: {exc}"
+        folders._trace(f"worker done: {name} ok={ok}")
         self.app.events.put(("folders", (gen, name, ok, data)))
 
     def show_folders(self, gen, name, ok, data):
+        folders._trace(f"show: {name} gen={gen} current={self._folder_gen} ok={ok}")
         if gen != self._folder_gen:
             return
         tree = self.folder_tree
         wait = f"{name}|wait"
         if not tree.exists(wait):
             return
-        at = tree.index(wait)
-        if not ok:
-            tree.item(wait, values=(name, "FAILED: " + str(data), ""))
-            self.app.log_message(f"Folders {name}: {data}")
-        else:
-            rows = data or [("(empty)", "")]
-            for i, (folder, size) in enumerate(rows):
-                tree.insert("", at + i, iid=f"{name}|{i}", values=(name, folder, size))
-            tree.delete(wait)
-            self.app.log_message(f"Folders {name}: {len(data)} item(s) in {self._folder_base}")
+        try:
+            at = tree.index(wait)
+            if not ok:
+                tree.item(wait, values=(name, "FAILED: " + str(data), ""))
+                self.app.log_message(f"Folders {name}: {data}")
+            else:
+                rows = data or [("(empty)", "")]
+                for i, (folder, size) in enumerate(rows):
+                    tree.insert("", at + i, iid=f"{name}|{i}", values=(name, folder, size))
+                tree.delete(wait)
+                self.app.log_message(f"Folders {name}: {len(data)} item(s) in {self._folder_base}")
+        except Exception as exc:
+            folders._trace(f"show error: {exc!r}")
+            tree.item(wait, values=(name, f"ERROR: {exc}", ""))
         self.app.status.set("Folder listing finished")
 
     def _folder_pick(self, _event=None):

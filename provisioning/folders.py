@@ -5,8 +5,12 @@ import base64
 import ipaddress
 import posixpath
 import shlex
+import time
 
+from pathlib import Path
 from . import ssh_test
+
+_TRACE = Path(__file__).resolve().parent.parent / "logs" / "folders-debug.log"
 
 SCRIPT = r"""shopt -s nullglob
 cd __PATH__ 2>/dev/null || { echo "ERROR: cannot open that folder (does it exist?)"; exit 1; }
@@ -22,6 +26,14 @@ for f in * __HIDDEN_F__; do
 done
 echo END
 """
+
+def _trace(msg):
+    try:
+        _TRACE.parent.mkdir(exist_ok=True)
+        with _TRACE.open("a", encoding="ascii", errors="replace") as handle:
+            handle.write(time.strftime("%H:%M:%S ") + msg + "\n")
+    except OSError:
+        pass
 
 def normalize_path(raw: str, username: str) -> str:
     """Turn ~/x into /home/<user>/x and clean the path. Raise ValueError if unusable."""
@@ -52,7 +64,9 @@ def list_folders(ip, username, key_path, distro, path, hidden=False):
     remote = f"echo {b64} | base64 -d | bash"
     cmd = (f"ssh -i {ssh_test.key_arg(key_path)} -o BatchMode=yes {ssh_test.bind_opt(ip)}-o ConnectTimeout=6 "
            f"-o StrictHostKeyChecking=accept-new {username}@{ip} {shlex.quote(remote)}")
+    _trace(f"ssh start: {ip} {path}")
     rc, out = ssh_test.run_wsl(distro, cmd, 180)
+    _trace(f"ssh done: rc={rc} bytes={len(out)} head={out[:300]!r}")
     lines = [ln.rstrip("\r") for ln in out.splitlines()]
     err = next((ln for ln in lines if ln.startswith("ERROR:")), None)
     if err:
