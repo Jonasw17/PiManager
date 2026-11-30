@@ -12,8 +12,8 @@ SCRIPT = r"""shopt -s nullglob
 cd __PATH__ 2>/dev/null || { echo "ERROR: cannot open that folder (does it exist?)"; exit 1; }
 for d in */ __HIDDEN_D__; do
   [ -d "$d" ] || continue
-  size=$(du -sh -- "$d" 2>/dev/null | cut -f1)
-  printf 'DIR\t%s\t%s\n' "${size:-?}" "$d"
+  size=$(timeout 2 du -sh -- "$d" 2>/dev/null | cut -f1)
+  printf 'DIR\t%s\t%s\n' "${size:->2s}" "$d"
 done
 for f in * __HIDDEN_F__; do
   [ -f "$f" ] || continue
@@ -52,7 +52,7 @@ def list_folders(ip, username, key_path, distro, path, hidden=False):
     remote = f"echo {b64} | base64 -d | bash"
     cmd = (f"ssh -i {ssh_test.key_arg(key_path)} -o BatchMode=yes {ssh_test.bind_opt(ip)}-o ConnectTimeout=6 "
            f"-o StrictHostKeyChecking=accept-new {username}@{ip} {shlex.quote(remote)}")
-    rc, out = ssh_test.run_wsl(distro, cmd, 90)
+    rc, out = ssh_test.run_wsl(distro, cmd, 180)
     lines = [ln.rstrip("\r") for ln in out.splitlines()]
     err = next((ln for ln in lines if ln.startswith("ERROR:")), None)
     if err:
