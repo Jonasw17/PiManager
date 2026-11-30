@@ -1284,7 +1284,7 @@ class ProvisionerApp(tk.Tk):
                     self.monitor.show_sample(*value)
                 elif kind == "setupcheck":
                     self.help.show_checks(value)
-                elif kind == "folders and files":
+                elif kind == "folders":
                     self.tools.show_folders(*value)
                 elif kind == "scanerr":
                     if value != self._last_scan_err:

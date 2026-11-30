@@ -7,8 +7,9 @@ It can:
 
 - write Raspberry Pi OS Lite to USB drives with first-boot (cloud-init) settings,
 - configure the running Pis over Ethernet with Ansible (through WSL),
-- test SSH, find the Pis on the network, and adopt Pis that already work,
-- send and delete files, list folders and manage packages on all Pis,
+- test SSH, open an SSH terminal, find the Pis on the network, and adopt Pis that already work,
+- send and delete files, list folders and files, and manage packages on all Pis,
+- install a health logger service (pi-health.service) on the Pis,
 - change hostname or IP address of a running Pi,
 - monitor RAM, CPU temperature, core voltage and power status, with CSV logging.
 
@@ -40,14 +41,32 @@ env.example           Template for .env (the app also creates a default .env by 
 config/
   profile.yaml        Package lists (install and remove) for all Pis
   ui.json             Remembered theme (light or dark)
+  wslconfig_declined.txt  Only exists after you chose "never ask again" for WSL mirrored networking
   devices.yaml        Not read by the current code
 provisioning/         The Python modules (see the sections below)
-remote/               Ansible playbooks: site.yml, packages.yml, transfer.yml, remove.yml
+remote/               Ansible playbooks: site.yml, packages.yml, transfer.yml, remove.yml, pi_health.yml
+remote/files/         Files that playbooks copy to the Pis (pi_health_logger.py)
 generated/            Created by the app: inventory.ini and the per-Pi cloud-init files
-logs/                 flash-<name>.log, ansible.log, crash.log, metrics/<name>.csv
+logs/                 flash-<name>.log, ansible.log, crash.log, connect-debug.log, folders-debug.log,
+                      metrics/<name>.csv
 ```
 
 `generated/`, `logs/`, `.venv/` and `.env` are listed in `.gitignore`.
+
+Modules in `provisioning/`:
+
+| Module | Purpose |
+| --- | --- |
+| `config.py` | Reads and writes `.env`, validates values, writes the Ansible inventory |
+| `usb.py` | Detects USB disks, safe eject |
+| `flasher.py`, `cloudinit.py` | Runs Raspberry Pi Imager and writes the cloud-init user-data |
+| `ssh_test.py` | Port check, SSH login test, host keys, terminal windows |
+| `remote.py` | Builds the `ansible-playbook` command and converts paths for WSL |
+| `tools_tab.py`, `folders.py`, `profile.py` | Files and packages tab, folder listing, package lists |
+| `netconfig.py` | Hostname and static IP / DHCP changes |
+| `adopt.py`, `adopt_dialog.py`, `netscan.py`, `winssh.py` | Adding running Pis, network scan, diagnosis |
+| `metrics.py`, `monitor_tab.py` | Monitoring and CSV logging |
+| `ip_fields.py`, `help_tab.py`, `wslconfig.py`, `widgets.py`, `theme.py` | Settings fields, help tab, WSL setting, layout, themes |
 
 ## 1. Install prerequisites
 
@@ -112,9 +131,10 @@ folder to PATH.
 9. Repeat for the other drives.
 
 For every Pi the app writes `generated/<name>-user-data`. The cloud-init file sets the hostname, creates the
-Linux user with passwordless sudo, installs the SSH public key, disables password SSH login and installs the
-packages from the **install list in `config/profile.yaml`** (a built-in default list is used if that list is
-empty). Package names are validated before they are written.
+Linux user with passwordless sudo, installs the SSH public key, disables password SSH login, runs a package
+update and upgrade, installs the packages from the **install list in `config/profile.yaml`** (a built-in
+default list is used if that list is empty) and creates `~/projects`. Package names are validated before they
+are written.
 
 If your chosen image does not apply the supplied cloud-init user-data, stop and use Raspberry Pi Imager's GUI
 customisation for the initial account/SSH setup, then use the app's Ansible workflow. Do not assume first-boot
@@ -138,9 +158,10 @@ from `.env`** into `generated/inventory.ini` every time you run a playbook from 
 
 The **Remote configuration** tab runs `remote/site.yml` through WSL on the ticked Pis (**Configure selected**
 or **Configure all**): apt update, a full `dist` upgrade, the package lists from `config/profile.yaml`, and the
-`~/projects` folder. Ansible output is shown in the Activity log and appended to `logs/ansible.log`. Only one
-Ansible run can be active at a time. The project folder must be on a local drive, because WSL reaches it under
-`/mnt/<drive>/...` (network UNC paths are not supported).
+`~/projects` folder. Every playbook run from the app asks for a confirmation first. Ansible output is shown in
+the Activity log and appended to `logs/ansible.log`. Only one Ansible run can be active at a time. The project
+folder must be on a local drive, because WSL reaches it under `/mnt/<drive>/...` (network UNC paths are not
+supported).
 
 Test SSH manually from WSL first if you like:
 
@@ -163,6 +184,9 @@ ansible-playbook -i ../generated/inventory.ini site.yml -e @../config/profile.ya
 - **Find IPs** looks up `<name>.mshome.net`, the names Windows Internet Connection Sharing registers.
   **Save found IPs to .env** stores them in `PI_IPS` (it asks for the missing ones if some were not found).
   On the Settings tab, **Fill from Find IPs** copies the same results into the IP fields.
+- **Open terminal (selected)** opens a new console window with an interactive SSH session (through WSL) to
+  every selected Pi. The app asks first when more than 4 are selected. If ssh exits with an error, the window
+  waits for Enter so you can read the message.
 - **Forget host key (selected)** is needed after a Pi was re-flashed, because it gets a new host key.
 - **Trust unknown host keys on first connection** stores new host keys for Ansible.
 - When this PC has an address in the same /24 as a Pi, the app passes `-o BindAddress=...` to ssh so the right
@@ -170,21 +194,67 @@ ansible-playbook -i ../generated/inventory.ini site.yml -e @../config/profile.ya
 
 ## 7. Files and packages tab
 
-- **Send a file or folder** to every ticked Pi (default destination `~/projects/`). Uses Ansible `copy`
-  through WSL, so no extra tools are needed. Existing files with the same name are overwritten.
-- **Remove a file or folder** from every ticked Pi. Limited to the Pi user's home folder, `~/.ssh` is
+The tab has these sections, from top to bottom. All of them act on the Pis ticked under **Target Pis**.
+
+- **1. Send a file or folder** to every ticked Pi (default destination `~/projects/`). Uses Ansible `copy`
+  through WSL, so no extra tools are needed. Existing files with the same name are overwritten. For a folder,
+  tick the option to copy only its contents instead of the folder itself.
+- **2. Remove a file or folder** from every ticked Pi. Limited to the Pi user's home folder, `~/.ssh` is
   protected, and you must type DELETE to confirm. Uses `remote/remove.yml`.
-- **Look at folders** lists the folders inside a path on every ticked Pi (default `~/`, with sizes, optional
-  hidden folders). It is read only. Double-click a folder to copy its path into the delete field.
-- **Package lists** live in `config/profile.yaml` (`packages` and `remove_packages`). Edit them on the tab,
-  or use **Quick add** to add one or more packages and install them at once.
+- **3. Look at the folder's content** (button **List folders and files**) lists what is inside a path on every
+  ticked Pi (default `~/`). Folders come first (shown with a trailing `/`), then files, each with its size.
+  Tick **Show hidden folders and files** to include names that start with a dot. It is read only and nothing
+  is changed on the Pis. The result of each Pi appears as soon as that Pi answers. Double-click a folder to
+  copy its path into the delete field. A folder is sized with a 2 second limit, so a very large folder can show
+  a blank size. A debug trace is written to `logs/folders-debug.log`.
+- **Services on the Pis** installs the health logger, see section 7a.
+- **4. Installed packages** are the package lists in `config/profile.yaml` (`packages` and
+  `remove_packages`). Edit them on the tab, or use **Quick add** to add one or more packages and install them
+  at once.
 - Applying the lists only installs what is missing and removes what is listed for removal. Nothing that is
   already installed is reinstalled and no system upgrade is run (that stays in the full baseline run on the
   Remote configuration tab).
 - The `git_repositories` and `services` keys in `profile.yaml` are placeholders: nothing reads them yet.
 - Files: `provisioning/profile.py`, `provisioning/remote.py`, `provisioning/tools_tab.py`,
-  `provisioning/folders.py`, `remote/packages.yml`, `remote/transfer.yml`, `remote/remove.yml`.
+  `provisioning/folders.py`, `remote/packages.yml`, `remote/transfer.yml`, `remote/remove.yml`,
+  `remote/pi_health.yml`.
 - Command line equivalent: `cd remote && ansible-playbook -i ../generated/inventory.ini packages.yml -e @../config/profile.yaml`
+
+### 7a. Pi health logger (pi-health.service)
+
+**Install and enable pi-health.service** runs `remote/pi_health.yml` on the ticked Pis. The playbook:
+
+1. copies `remote/files/pi_health_logger.py` to `~/pi_health_logger.py` on the Pi,
+2. creates `~/pi_health_logs/`,
+3. writes `/etc/systemd/system/pi-health.service` (runs the script with `/usr/bin/python3` as the Pi user,
+   `Restart=always`),
+4. does a daemon-reload, enables the service and starts it. The service is restarted when the script or the
+   unit file changed, so running the button again after editing the script updates the Pis.
+
+What the logger does (standard library only, no extra packages):
+
+- Every 5 seconds it appends one row to `~/pi_health_logs/health_YYYY-MM-DD.csv` (a new file per day, older than
+  14 days are deleted). Every row is flushed and fsynced, so the last data survives a sudden power loss.
+- Columns include CPU and GPU temperature, ARM clock, core voltage, throttle flags, CPU load, RAM, swap, disk
+  use, whether a chosen process is running (PID, memory, threads, file descriptors), whether chosen USB
+  devices are present, serial ports and the IP address.
+- `~/pi_health_logs/events.log` only holds changes and warnings: throttling or under-voltage changes, the
+  watched process starting or disappearing, USB devices connecting or disconnecting, IP changes, temperature
+  of 80 C or more, less than 200 MB RAM available, and kernel messages about under-voltage, USB, memory, SD
+  card, network link and camera problems.
+- The settings are constants at the top of `pi_health_logger.py`: `INTERVAL_S`, `KEEP_DAYS`, `PROCESS_MATCH`
+  (default `rpi_client.py`) and `USB_WATCH` (default OpenMV `37c5:124a` and ESP32 `0416:b002`). Adjust them
+  for your own project before installing. The comments in that script are in Dutch.
+- The kernel log is read with `journalctl -k`. The cloud-init profile puts the Pi user in the `adm` group,
+  which normally allows this. If no kernel lines appear in `events.log`, check that the user can run
+  `journalctl -k`.
+
+Look at the logs from the SSH test tab (Open terminal) with, for example:
+
+```bash
+tail -f ~/pi_health_logs/events.log
+systemctl status pi-health.service
+```
 
 ## 8. Appearance
 
@@ -276,12 +346,14 @@ WSL distro on this PC. File: `provisioning/wslconfig.py`.
   (under-voltage, throttling) per Pi. **Read all now** and **Read selected** take a single reading and do not
   write a file.
 - **Start logging** reads every Pi at the chosen interval (10 to 3600 seconds) and writes one CSV per Pi to
-  `logs/metrics/<hostname>.csv`, one row per reading, also when a Pi does not answer. Files over 5 MB are rolled
-  to `<hostname>.old.csv`.
+  `logs/metrics/<hostname>.csv` on this PC, one row per reading, also when a Pi does not answer. Files over
+  5 MB are rolled to `<hostname>.old.csv`.
 - Temperatures from 70 C are shown in orange and from 80 C in red. Only worsening problems are written to the
   Activity log, so a long run does not flood it.
 - The Pi 4 has no sensor for the 5 V input, so the core voltage and the under-voltage flag are the available
   power indicators.
+- This is separate from the health logger in section 7a: the Monitoring tab logs on this PC over SSH, the
+  health logger runs on each Pi and keeps logging when the PC or the network is gone.
 - Files: `provisioning/metrics.py`, `provisioning/monitor_tab.py`.
 
 ## Troubleshooting
@@ -299,17 +371,25 @@ WSL distro on this PC. File: `provisioning/wslconfig.py`.
 - **Port 22 not reachable:** the Pi is off, still booting, has another IP, or SSH is not running.
 - **Key rejected:** the Pi was flashed with a different public key. Flash again with the key shown on the
   Settings tab, or use Add existing Pi to install the key with the password.
-- **Find Pis finds nothing:** click Diagnose connection in the Add existing Pi dialog. A Pi on a bare cable with
-  no DHCP server gets no normal address. Turn on Internet Connection Sharing for the Ethernet adapter, or use
+- **Find Pis finds nothing:** click Diagnose connection in the Add existing Pi dialog. A Pi on a bare cable
+  with no DHCP server gets no normal address. Turn on Internet Connection Sharing for the Ethernet adapter, or use
   your router.
 - **Timeouts only for some Pis:** they are probably on another subnet; see section 13 or the temporary PC
   address in section 11.
+- **Folder listing shows FAILED for a Pi:** the message says why (for example the folder does not exist, or the
+  key is rejected). Check `logs/folders-debug.log` for the raw answer of that Pi.
+- **pi-health.service installed but no logs:** open a terminal to the Pi and run
+  `systemctl status pi-health.service` and `journalctl -u pi-health.service -n 50`. Check that
+  `remote/files/pi_health_logger.py` exists on this PC, because the playbook copies it from there.
 
 ## 15. Possible next implementation steps if I got time
 
 - Add a dry-run mode and preflight validation for every target before an Ansible run.
 - Add per-device progress bars for flashing and Ansible runs.
 - Implement the `git_repositories` and `services` parts of the profile once you know what the Pis run.
+- Make the health logger settings (watched process, USB devices) configurable from the profile instead of
+  editing the script.
+- Add a way to download the health logs from the Pis to this PC.
 - Add parallel USB flashing only after testing hub/controller bandwidth and drive stability.
 - Add proper mDNS discovery and router/DHCP lease integration (the current discovery uses Windows name lookups,
   a port 22 scan and the ARP table).
