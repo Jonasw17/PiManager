@@ -1,5 +1,5 @@
 ---
-# Installs the Pi Health Logger, then does the equivalent of:
+# Installs the Pi Health Logger in the home folder of the Pi user, then does:
 #   sudo systemctl daemon-reload
 #   sudo systemctl enable --now pi-health.service
 - name: Install and enable pi-health.service
@@ -7,19 +7,22 @@
   become: true
   gather_facts: false
 
+  vars:
+    app_home: "/home/{{ ansible_user }}"
+
   tasks:
     - name: Copy the logger script
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/files/pi_health_logger.py"
-        dest: /home/pi_health_logger.py
-        owner: root
-        group: root
+        dest: "{{ app_home }}/pi_health_logger.py"
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
         mode: "0755"
       register: script
 
-    - name: Create the log folder, owned by the service user
+    - name: Create the log folder
       ansible.builtin.file:
-        path: /home/pi_health_logs
+        path: "{{ app_home }}/pi_health_logs"
         state: directory
         owner: "{{ ansible_user }}"
         group: "{{ ansible_user }}"
@@ -37,7 +40,8 @@
           After=multi-user.target
 
           [Service]
-          ExecStart=/usr/bin/python3 /home/pi_health_logger.py
+          ExecStart=/usr/bin/python3 {{ app_home }}/pi_health_logger.py
+          WorkingDirectory={{ app_home }}
           Restart=always
           RestartSec=5
           User={{ ansible_user }}

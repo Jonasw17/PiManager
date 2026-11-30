@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Pi Health Logger — logt systeemstatus van een Raspberry Pi 4 naar CSV + events-log.
+Pi Health Logger - logt systeemstatus van een Raspberry Pi 4 naar CSV + events-log.
 
 - Alleen standaardbibliotheek (geen pip install nodig)
 - Elke regel wordt geflusht + gefsynced, zodat de laatste data een plotse
@@ -24,7 +24,7 @@ from datetime import datetime, timedelta
 # ----------------------------------------------------------------------------
 # Instellingen
 # ----------------------------------------------------------------------------
-LOG_DIR = "/home/pi_health_logs"
+LOG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pi_health_logs")
 INTERVAL_S = 5            # seconden tussen metingen
 KEEP_DAYS = 14            # hoeveel dagen logs bewaren
 PROCESS_MATCH = "rpi_client.py"   # naam van jouw camera-script
