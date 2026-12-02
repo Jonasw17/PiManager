@@ -1,0 +1,27 @@
+---
+# Sets the clock of every Pi to the time of this PC (read through WSL).
+# Works without internet. Time zone is not touched: the epoch is UTC and the
+# Pi shows it in its own time zone.
+- name: Set the clock of the Pis from this PC
+  hosts: raspberry_pis
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Set the date and time
+      ansible.builtin.command: date -u -s "@{{ lookup('pipe', 'date -u +%s') }}"
+      changed_when: true
+
+    - name: Save the time so it survives a reboot without internet
+      ansible.builtin.command: fake-hwclock save
+      changed_when: false
+      failed_when: false
+
+    - name: Read the local time
+      ansible.builtin.command: date "+%Y-%m-%d %H:%M:%S %Z"
+      register: pi_time
+      changed_when: false
+
+    - name: Report
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: {{ pi_time.stdout }}"

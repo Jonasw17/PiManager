@@ -1,0 +1,41 @@
+---
+# Sets one timezone on every Pi and turns on NTP so all clocks agree.
+# Variable pi_timezone is passed in by the app (for example Europe/Brussels).
+- name: Set timezone and time sync on the Pis
+  hosts: raspberry_pis
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Check that the timezone exists on the Pi
+      ansible.builtin.stat:
+        path: "/usr/share/zoneinfo/{{ pi_timezone }}"
+      register: tz_file
+
+    - name: Stop if the timezone name is unknown
+      ansible.builtin.fail:
+        msg: "Unknown timezone {{ pi_timezone }}"
+      when: not tz_file.stat.exists
+
+    - name: Read the current timezone
+      ansible.builtin.command: timedatectl show -p Timezone --value
+      register: tz_now
+      changed_when: false
+
+    - name: Set the timezone
+      ansible.builtin.command: timedatectl set-timezone {{ pi_timezone | quote }}
+      when: tz_now.stdout | trim != pi_timezone
+
+    - name: Turn on network time sync
+      ansible.builtin.command: timedatectl set-ntp true
+      changed_when: false
+      ignore_errors: true
+
+    - name: Read the local time
+      ansible.builtin.command: date "+%Y-%m-%d %H:%M:%S %Z"
+      register: local_time
+      changed_when: false
+
+    - name: Report
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: {{ local_time.stdout }}"

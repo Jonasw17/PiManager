@@ -15,6 +15,7 @@ ENV_FILE = ROOT / ".env"
 TEMP_PIS = []
 
 VALID_KEY_PREFIXES = ("ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-")
+TIMEZONE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+)*$")
 
 
 def parse_env(text: str) -> dict:
@@ -73,6 +74,7 @@ class Settings:
     gateway: str = ""
     dns: str = ""
     prefix_len: int = 24
+    timezone: str = "Europe/Brussels"
 
     @property
     def device_names(self) -> list:
@@ -109,6 +111,7 @@ def load_settings(path: Path = ENV_FILE, with_temp: bool = True) -> Settings:
         gateway=env.get("PI_GATEWAY", "").strip(),
         dns=env.get("PI_DNS", "").strip(),
         prefix_len=prefix_len,
+        timezone=env.get("PI_TIMEZONE", "Europe/Brussels").strip() or "Europe/Brussels",
     )
     return _with_temp(settings) if with_temp else settings
 
@@ -203,6 +206,7 @@ ENV_FIELDS = [
     ("PI_GATEWAY", "Gateway", "Default gateway for static IPs, for example 192.168.137.1"),
     ("PI_DNS", "DNS servers", "Comma separated. Empty uses the gateway."),
     ("PI_PREFIX_LEN", "Subnet prefix length", "24 means 255.255.255.0"),
+    ("PI_TIMEZONE", "Time zone", "IANA name, for example Europe/Brussels or UTC"),
 ]
 
 # Layout of the Settings tab: (section title, keys). ENV_SHORT keys get a narrow field.
@@ -237,6 +241,7 @@ ENV_DEFAULTS = {
     "SSH_PRIVATE_KEY_PATH": "~/.ssh/pi_manager", "PI_IPS": "", "IMAGE_PATH": "",
     "IMAGER_PATH": "", "WSL_DISTRO": "",
     "PI_HOSTNAMES": "", "PI_GATEWAY": "", "PI_DNS": "", "PI_PREFIX_LEN": "24",
+    "PI_TIMEZONE": "Europe/Brussels",
 }
 
 
@@ -346,4 +351,7 @@ def validate_values(values: dict):
     pl = values.get("PI_PREFIX_LEN", "").strip()
     if pl and not (pl.isdigit() and 8 <= int(pl) <= 30):
         errors.append("PI_PREFIX_LEN must be a number from 8 to 30.")
+    tz = values.get("PI_TIMEZONE", "").strip()
+    if tz and not TIMEZONE_RE.match(tz):
+        errors.append("Time zone must look like Europe/Brussels or UTC.")
     return errors, warnings
