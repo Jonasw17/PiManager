@@ -1,0 +1,17 @@
+---
+# Shows timezone, local time and sync state of every Pi (changes nothing).
+- name: Check the clock on the Pis
+  hosts: raspberry_pis
+  become: false
+  gather_facts: false
+
+  tasks:
+    - name: Read time status
+      ansible.builtin.shell: |
+        echo "$(date '+%Y-%m-%d %H:%M:%S %Z') | tz=$(timedatectl show -p Timezone --value) | synced=$(timedatectl show -p NTPSynchronized --value)"
+      register: status
+      changed_when: false
+
+    - name: Report
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: {{ status.stdout }}"

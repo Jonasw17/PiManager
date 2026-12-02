@@ -1021,6 +1021,9 @@ class ProvisionerApp(tk.Tk):
             self.log_message("Reloaded .env: " + ", ".join(changes))
         if new.ips and len(new.ips) != new.count:
             self.log_message(f"WARNING: PI_IPS has {len(new.ips)} address(es) but PI_COUNT is {new.count}.")
+        if new.timezone != old.timezone:
+            self.tools.timezone.set(new.timezone)
+            changes.append("time zone")
 
     def assign_selected(self):
         selected = self.tree.selection()
@@ -1096,9 +1099,10 @@ class ProvisionerApp(tk.Tk):
             try:
                 ensure_profile(PROFILE_PATH)
                 userdata = write_cloud_init(GENERATED / f"{name}-user-data",
-                                             hostname=name, username=username,
-                                             ssh_public_key=key,
-                                             packages=load_lists(PROFILE_PATH)["packages"] or None)
+                                            hostname=name, username=username,
+                                            ssh_public_key=key,
+                                            packages=load_lists(PROFILE_PATH)["packages"] or None,
+                                            timezone=self.settings.timezone)
                 self.events.put(("status", f"Flashing {name} on PhysicalDrive{disk['number']}..."))
                 flash_image(imager, image, disk["number"], userdata,
                             log_path=LOG_DIR / f"flash-{name}.log")
