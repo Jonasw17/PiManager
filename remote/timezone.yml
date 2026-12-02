@@ -33,9 +33,9 @@
 
     - name: Read the local time
       ansible.builtin.command: date "+%Y-%m-%d %H:%M:%S %Z"
-      register: now
+      register: local_time
       changed_when: false
 
     - name: Report
       ansible.builtin.debug:
-        msg: "{{ inventory_hostname }}: {{ now.stdout }}"
+        msg: "{{ inventory_hostname }}: {{ local_time.stdout }}"

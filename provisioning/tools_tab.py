@@ -5,10 +5,10 @@ import posixpath
 import threading
 import tkinter as tk
 import re
-from provisioning.config import update_env_file, TIMEZONE_RE
+from provisioning.config import update_env_file, TIMEZONE_RE, ENV_FILE
 from tkinter import ttk, filedialog, messagebox, simpledialog
 from pathlib import Path
-
+from datetime import datetime
 from provisioning import folders
 from provisioning.profile import load_lists, save_lists, parse_names, ensure_profile
 from provisioning.remote import to_wsl_path
@@ -26,6 +26,10 @@ class ToolsTab:
         self.quick = tk.StringVar()
         self.remove_path = tk.StringVar(value="")
         self.timezone = tk.StringVar(value=app.settings.timezone)
+        self.folder_path = tk.StringVar()
+        self.show_hidden = tk.BooleanVar(value=False)
+        self._folder_gen = 0
+        self._folder_base = ""
         self._build()
         self.load_lists()
 
@@ -138,7 +142,7 @@ class ToolsTab:
                            "Use the Remote configuration tab for a full baseline run.",
                   style="Muted.TLabel", wraplength=900).grid(row=4, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
-        tz = ttk.LabelFrame(f, text="4. Time zone and clock", padding=8)
+        tz = ttk.LabelFrame(f, text="5. Time zone and clock", padding=8)
         tz.pack(fill="x", pady=(8, 0))
         tz.columnconfigure(1, weight=1)
         ttk.Label(tz, text="Time zone:").grid(row=0, column=0, sticky="w")
@@ -148,7 +152,8 @@ class ToolsTab:
             ).grid(row=0, column=1, sticky="ew", padx=8)
         btns = ttk.Frame(tz)
         btns.grid(row=0, column=2)
-        ttk.Button(btns, text="Check time", command=self.check_time).pack(side="left")
+        ttk.Button(btns, text="Set time from this PC", command=self.set_time_from_pc).pack(side="left")
+        ttk.Button(btns, text="Check time", command=self.check_time).pack(side="left", padx=(4, 0))
         ttk.Button(btns, text="Apply to selected Pis", command=self.apply_timezone,
                    style="Accent.TButton").pack(side="left", padx=(4, 0))
         ttk.Label(tz, text="Sets the same time zone on every ticked Pi and turns on network time sync, "
@@ -418,7 +423,7 @@ class ToolsTab:
         if not tz:
             return
         try:
-            update_env_file(self.app_env_path(), {"PI_TIMEZONE": tz})
+            update_env_file(ENV_FILE, {"PI_TIMEZONE": tz})
         except Exception as exc:
             messagebox.showerror("Could not save .env", str(exc))
             return
@@ -429,6 +434,13 @@ class ToolsTab:
         names = self._need_targets()
         if names:
             self.app.run_playbook("timecheck.yml", names, {}, "Check the time")
+
+    def set_time_from_pc(self):
+        names = self._need_targets()
+        if names:
+            stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            self.app.run_playbook("settime.yml", names, {},
+                                  f"Set the clock to this PC's time ({stamp})")
 
     def app_env_path(self):
         from main import ENV_PATH
