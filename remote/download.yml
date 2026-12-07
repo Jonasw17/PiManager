@@ -1,0 +1,104 @@
+---
+# Copies one file or folder from every Pi to the Windows machine (via WSL).
+# Variables download_src (absolute path on the Pis) and download_dest (WSL path of the
+# local folder) are passed in by the app. Every Pi gets its own sub folder named after
+# the Pi: <download_dest>/<pi-name>/<basename of download_src>.
+# The path is packed with tar on the Pi first, so files and folders are handled the same
+# way and file dates are kept. The archive is put in /var/tmp (on disk, not in RAM).
+- name: Download a file or folder from the Pis
+  hosts: raspberry_pis
+  become: true
+  gather_facts: false
+
+  vars:
+    remote_archive: "/var/tmp/pimanager-download-{{ inventory_hostname }}.tar.gz"
+    local_archive: "/tmp/pimanager-download-{{ inventory_hostname }}.tar.gz"
+    local_dir: "{{ download_dest }}/{{ inventory_hostname }}"
+
+  tasks:
+    - name: Check the variables
+      ansible.builtin.assert:
+        that:
+          - download_src is defined and download_src.startswith('/')
+          - download_dest is defined and download_dest.startswith('/') and download_dest != '/'
+        fail_msg: "download_src and download_dest must be absolute paths"
+        quiet: true
+
+    - name: Check that the path exists
+      ansible.builtin.stat:
+        path: "{{ download_src }}"
+        get_checksum: false
+      register: src
+
+    - name: Stop if the path does not exist
+      ansible.builtin.fail:
+        msg: "{{ download_src }} does not exist on {{ inventory_hostname }}"
+      when: not src.stat.exists
+
+    - name: Download
+      block:
+        - name: Pack the file or folder
+          ansible.builtin.command:
+            argv:
+              - tar
+              - -czf
+              - "{{ remote_archive }}"
+              - -C
+              - "{{ download_src | dirname }}"
+              - "{{ download_src | basename }}"
+          register: packed
+          changed_when: false
+          # Exit code 1 means a file changed while it was read (for example a log file
+          # that is still being written). The archive is still usable.
+          failed_when: packed.rc > 1
+
+        - name: Let the Pi user read the archive
+          ansible.builtin.file:
+            path: "{{ remote_archive }}"
+            owner: "{{ ansible_user }}"
+            mode: "0600"
+
+        - name: Copy the archive to this PC
+          ansible.builtin.fetch:
+            src: "{{ remote_archive }}"
+            dest: "{{ local_archive }}"
+            flat: true
+          become: false
+
+        - name: Create the folder for this Pi
+          ansible.builtin.file:
+            path: "{{ local_dir }}"
+            state: directory
+          delegate_to: localhost
+          become: false
+
+        - name: Unpack into the folder for this Pi
+          ansible.builtin.command:
+            argv:
+              - tar
+              - -xzf
+              - "{{ local_archive }}"
+              - -C
+              - "{{ local_dir }}"
+              - --no-same-owner
+              - --no-same-permissions
+          delegate_to: localhost
+          become: false
+          changed_when: true
+
+        - name: Report
+          ansible.builtin.debug:
+            msg: "{{ inventory_hostname }}: saved {{ download_src }} to {{ local_dir }}/{{ download_src | basename }}"
+
+      always:
+        - name: Remove the archive from the Pi
+          ansible.builtin.file:
+            path: "{{ remote_archive }}"
+            state: absent
+
+        - name: Remove the archive from this PC
+          ansible.builtin.file:
+            path: "{{ local_archive }}"
+            state: absent
+          delegate_to: localhost
+          become: false

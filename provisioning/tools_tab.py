@@ -13,6 +13,10 @@ from provisioning import folders
 from provisioning.profile import load_lists, save_lists, parse_names, ensure_profile
 from provisioning.remote import to_wsl_path
 
+DOWNLOAD_DIR = Path(__file__).resolve().parent.parent / "downloads"
+# Pseudo file systems that tar cannot (or should not) pack.
+BLOCKED_DOWNLOAD_ROOTS = ("proc", "sys", "dev", "run")
+
 
 class ToolsTab:
     def __init__(self, app, frame, profile_path: Path):
@@ -25,6 +29,8 @@ class ToolsTab:
         self.contents_only = tk.BooleanVar(value=False)
         self.quick = tk.StringVar()
         self.remove_path = tk.StringVar(value="")
+        self.download_path = tk.StringVar(value="")
+        self.download_dest = tk.StringVar(value=str(DOWNLOAD_DIR))
         self.timezone = tk.StringVar(value=app.settings.timezone)
         self.folder_path = tk.StringVar()
         self.show_hidden = tk.BooleanVar(value=False)
@@ -67,7 +73,25 @@ class ToolsTab:
                              "overwritten; other files in the destination are left alone.",
                   style="Muted.TLabel", wraplength=900).grid(row=3, column=0, columnspan=3, sticky="w", pady=(6, 0))
 
-        rm = ttk.LabelFrame(f, text="2. Remove a file or folder from the Pis", padding=8)
+        dl = ttk.LabelFrame(f, text="2. Download a file or folder from the Pis", padding=8)
+        dl.pack(fill="x", pady=(0, 8))
+        dl.columnconfigure(1, weight=1)
+        ttk.Label(dl, text="Path on the Pis:").grid(row=0, column=0, sticky="w")
+        ttk.Entry(dl, textvariable=self.download_path).grid(row=0, column=1, sticky="ew", padx=8)
+        ttk.Button(dl, text="Download", command=self.download, style="Accent.TButton").grid(
+            row=0, column=2, sticky="ew")
+        ttk.Label(dl, text="Save to (on this PC):").grid(row=1, column=0, sticky="w", pady=(8, 0))
+        ttk.Entry(dl, textvariable=self.download_dest).grid(row=1, column=1, sticky="ew", padx=8, pady=(8, 0))
+        dbtns = ttk.Frame(dl)
+        dbtns.grid(row=1, column=2, pady=(8, 0))
+        ttk.Button(dbtns, text="Folder...", command=self._pick_download_dest).pack(side="left")
+        ttk.Button(dbtns, text="Open", command=self._open_download_dest).pack(side="left", padx=(4, 0))
+        ttk.Label(dl, text="Example: ~/projects/myfolder. Every Pi gets its own folder named after the Pi, "
+                           "for example <save to>/pi-01/myfolder. Existing files with the same name are "
+                           "overwritten. Nothing is changed on the Pis.",
+                  style="Muted.TLabel", wraplength=900).grid(row=2, column=0, columnspan=3, sticky="w", pady=(6, 0))
+
+        rm = ttk.LabelFrame(f, text="3. Remove a file or folder from the Pis", padding=8)
         rm.pack(fill="x", pady=(0, 8))
         rm.columnconfigure(1, weight=1)
         ttk.Label(rm, text="Path on the Pis:").grid(row=0, column=0, sticky="w")
@@ -78,7 +102,7 @@ class ToolsTab:
                            "Deleted files cannot be recovered.",
                   style="Warn.TLabel", wraplength=900).grid(row=1, column=0, columnspan=3, sticky="w", pady=(6, 0))
 
-        fl = ttk.LabelFrame(f, text="3. Look at the folder's content on the Pis", padding=8)
+        fl = ttk.LabelFrame(f, text="4. Look at the folder's content on the Pis", padding=8)
         fl.pack(fill="x", pady=(0, 8))
         fl.columnconfigure(1, weight=1)
         ttk.Label(fl, text="Folder on the Pis:").grid(row=0, column=0, sticky="w")
@@ -101,8 +125,9 @@ class ToolsTab:
         self.folder_tree.pack(side="left", fill="both", expand=True)
         self.folder_tree.bind("<Double-1>", self._folder_pick)
         ttk.Label(fl, text="Lists the folders inside the given path on every ticked Pi (default: the home "
-                           "folder) with their size. Double-click a folder to copy its path into the "
-                           "delete field above. Nothing is changed on the Pis.",
+                           "folder) with their size. Double-click a file or folder to copy its path into the "
+                           "download field, a folder also goes into the delete field. "
+                           "Nothing is changed on the Pis.",
                   style="Muted.TLabel", wraplength=900).grid(row=3, column=0, columnspan=3, sticky="w",
                                                              pady=(6, 0))
 
@@ -114,7 +139,7 @@ class ToolsTab:
                            "daemon-reload and enable --now. Logs go to /home/pi_health_logs.",
                   style="Muted.TLabel", wraplength=600).pack(side="left", padx=10)
 
-        pk = ttk.LabelFrame(f, text="4. Installed packages (config/profile.yaml)", padding=8)
+        pk = ttk.LabelFrame(f, text="5. Installed packages (config/profile.yaml)", padding=8)
         pk.pack(fill="both", expand=True)
         pk.columnconfigure(0, weight=1)
         pk.columnconfigure(1, weight=1)
@@ -142,7 +167,7 @@ class ToolsTab:
                            "Use the Remote configuration tab for a full baseline run.",
                   style="Muted.TLabel", wraplength=900).grid(row=4, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
-        tz = ttk.LabelFrame(f, text="5. Time zone and clock", padding=8)
+        tz = ttk.LabelFrame(f, text="6. Time zone and clock", padding=8)
         tz.pack(fill="x", pady=(8, 0))
         tz.columnconfigure(1, weight=1)
         ttk.Label(tz, text="Time zone:").grid(row=0, column=0, sticky="w")
@@ -225,6 +250,58 @@ class ToolsTab:
         extra = {"transfer_src": wsl_src, "transfer_dest": dest}
         self.app.run_playbook("transfer.yml", names, extra,
                               f"Copy {path.name} to {dest}")
+
+    def _pick_download_dest(self):
+        path = filedialog.askdirectory(title="Select the folder to save downloads in",
+                                       initialdir=self.download_dest.get().strip() or str(DOWNLOAD_DIR))
+        if path:
+            self.download_dest.set(str(Path(path)))
+
+    def _open_download_dest(self):
+        path = Path(self.download_dest.get().strip().strip('"') or DOWNLOAD_DIR)
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            messagebox.showerror("Could not open folder", str(exc))
+            return
+        self.app.open_file(path)
+
+    def download(self):
+        names = self._need_targets()
+        if not names:
+            return
+        if not self.download_path.get().strip():
+            messagebox.showerror("Invalid path", "Type the path of the file or folder on the Pis.")
+            return
+        try:
+            path = folders.normalize_path(self.download_path.get(), self.app.settings.username)
+        except ValueError as exc:
+            messagebox.showerror("Invalid path", str(exc))
+            return
+        if path == "/" or path.split("/")[1] in BLOCKED_DOWNLOAD_ROOTS:
+            messagebox.showerror("Path not allowed",
+                                 "The whole file system and /proc, /sys, /dev and /run cannot be "
+                                 "downloaded. Choose a smaller folder.")
+            return
+        raw_dest = self.download_dest.get().strip().strip('"')
+        if not raw_dest:
+            messagebox.showerror("No destination", "Choose the folder on this PC to save the download in.")
+            return
+        dest = Path(raw_dest)
+        if not dest.is_absolute():
+            messagebox.showerror("Invalid destination", "Use a full path, for example C:\\Pi downloads")
+            return
+        try:
+            dest.mkdir(parents=True, exist_ok=True)
+            wsl_dest = to_wsl_path(str(dest.resolve())).rstrip("/")
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Invalid destination", str(exc))
+            return
+        extra = {"download_src": path, "download_dest": wsl_dest}
+        base = posixpath.basename(path)
+        if self.app.run_playbook("download.yml", names, extra,
+                                 f"Download {path} to " + str(dest / "<pi-name>" / base)):
+            self.app.log_message(f"Downloading {path} into {dest} (one folder per Pi)")
 
     def remove(self):
         names = self._need_targets()
@@ -324,10 +401,15 @@ class ToolsTab:
         sel = self.folder_tree.selection()
         if not sel:
             return
-        folder = str(self.folder_tree.item(sel[0], "values")[1])
-        if not folder.endswith("/"):
+        if sel[0].endswith("|wait"):
             return
-        self.remove_path.set(posixpath.join(self._folder_base, folder.rstrip("/")))
+        name = str(self.folder_tree.item(sel[0], "values")[1])
+        if not self._folder_base or not name or name == "(empty)":
+            return
+        full = posixpath.join(self._folder_base, name.rstrip("/"))
+        self.download_path.set(full)
+        if name.endswith("/"):
+            self.remove_path.set(full)
 
     # ------------------------------------------------------------------
     def load_lists(self):

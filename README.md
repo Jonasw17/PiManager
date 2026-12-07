@@ -8,7 +8,7 @@ It can:
 - write Raspberry Pi OS Lite to USB drives with first-boot (cloud-init) settings,
 - configure the running Pis over Ethernet with Ansible (through WSL),
 - test SSH, open an SSH terminal, find the Pis on the network, and adopt Pis that already work,
-- send and delete files, list folders and files, and manage packages on all Pis,
+- send, download and delete files, list folders and files, and manage packages on all Pis,
 - install a health logger service (pi-health.service) on the Pis,
 - change hostname or IP address of a running Pi,
 - monitor RAM, CPU temperature, core voltage and power status, with CSV logging.
@@ -44,14 +44,15 @@ config/
   wslconfig_declined.txt  Only exists after you chose "never ask again" for WSL mirrored networking
   devices.yaml        Not read by the current code
 provisioning/         The Python modules (see the sections below)
-remote/               Ansible playbooks: site.yml, packages.yml, transfer.yml, remove.yml, pi_health.yml
+remote/               Ansible playbooks: site.yml, packages.yml, transfer.yml, download.yml, remove.yml, pi_health.yml
 remote/files/         Files that playbooks copy to the Pis (pi_health_logger.py)
+downloads/            Created by the app: files downloaded from the Pis, one folder per Pi
 generated/            Created by the app: inventory.ini and the per-Pi cloud-init files
 logs/                 flash-<name>.log, ansible.log, crash.log, connect-debug.log, folders-debug.log,
                       metrics/<name>.csv
 ```
 
-`generated/`, `logs/`, `.venv/` and `.env` are listed in `.gitignore`.
+`downloads/`, `generated/`, `logs/`, `.venv/` and `.env` are listed in `.gitignore`.
 
 Modules in `provisioning/`:
 
@@ -199,16 +200,23 @@ The tab has these sections, from top to bottom. All of them act on the Pis ticke
 - **1. Send a file or folder** to every ticked Pi (default destination `~/projects/`). Uses Ansible `copy`
   through WSL, so no extra tools are needed. Existing files with the same name are overwritten. For a folder,
   tick the option to copy only its contents instead of the folder itself.
-- **2. Remove a file or folder** from every ticked Pi. Limited to the Pi user's home folder, `~/.ssh` is
+- **2. Download a file or folder** from every ticked Pi to this PC. Every Pi gets its own folder named after
+  the Pi, so `~/projects/myfolder` from pi-01 and pi-02 ends up in `<save to>\pi-01\myfolder` and
+  `<save to>\pi-02\myfolder`. The default save folder is `downloads\` in the app folder (choose another with
+  **Folder...**, **Open** shows it in Explorer). The path is packed with `tar` on the Pi (in `/var/tmp`), copied
+  with Ansible `fetch` and unpacked on this PC, so file dates are kept; the archives are removed afterwards.
+  Existing local files with the same name are overwritten. Nothing is changed on the Pis. The whole file system
+  and `/proc`, `/sys`, `/dev` and `/run` are refused. Uses `remote/download.yml`.
+- **3. Remove a file or folder** from every ticked Pi. Limited to the Pi user's home folder, `~/.ssh` is
   protected, and you must type DELETE to confirm. Uses `remote/remove.yml`.
-- **3. Look at the folder's content** (button **List folders and files**) lists what is inside a path on every
+- **4. Look at the folder's content** (button **List folders and files**) lists what is inside a path on every
   ticked Pi (default `~/`). Folders come first (shown with a trailing `/`), then files, each with its size.
   Tick **Show hidden folders and files** to include names that start with a dot. It is read only and nothing
-  is changed on the Pis. The result of each Pi appears as soon as that Pi answers. Double-click a folder to
-  copy its path into the delete field. A folder is sized with a 2 second limit, so a very large folder can show
-  a blank size. A debug trace is written to `logs/folders-debug.log`.
+  is changed on the Pis. The result of each Pi appears as soon as that Pi answers. Double-click a file or
+  folder to copy its path into the download field; a folder also goes into the delete field. A folder is
+  sized with a 2 second limit, so a very large folder can show a blank size. A debug trace is written to `logs/folders-debug.log`.
 - **Services on the Pis** installs the health logger, see section 7a.
-- **4. Installed packages** are the package lists in `config/profile.yaml` (`packages` and
+- **5. Installed packages** are the package lists in `config/profile.yaml` (`packages` and
   `remove_packages`). Edit them on the tab, or use **Quick add** to add one or more packages and install them
   at once.
 - Applying the lists only installs what is missing and removes what is listed for removal. Nothing that is
@@ -216,7 +224,7 @@ The tab has these sections, from top to bottom. All of them act on the Pis ticke
   Remote configuration tab).
 - The `git_repositories` and `services` keys in `profile.yaml` are placeholders: nothing reads them yet.
 - Files: `provisioning/profile.py`, `provisioning/remote.py`, `provisioning/tools_tab.py`,
-  `provisioning/folders.py`, `remote/packages.yml`, `remote/transfer.yml`, `remote/remove.yml`,
+  `provisioning/folders.py`, `remote/packages.yml`, `remote/transfer.yml`, `remote/download.yml`, `remote/remove.yml`,
   `remote/pi_health.yml`.
 - Command line equivalent: `cd remote && ansible-playbook -i ../generated/inventory.ini packages.yml -e @../config/profile.yaml`
 
@@ -389,7 +397,6 @@ WSL distro on this PC. File: `provisioning/wslconfig.py`.
 - Implement the `git_repositories` and `services` parts of the profile once you know what the Pis run.
 - Make the health logger settings (watched process, USB devices) configurable from the profile instead of
   editing the script.
-- Add a way to download the health logs from the Pis to this PC.
 - Add parallel USB flashing only after testing hub/controller bandwidth and drive stability.
 - Add proper mDNS discovery and router/DHCP lease integration (the current discovery uses Windows name lookups,
   a port 22 scan and the ARP table).
