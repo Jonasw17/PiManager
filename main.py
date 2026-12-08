@@ -381,6 +381,8 @@ class ProvisionerApp(tk.Tk):
         buttons.pack(fill="x", pady=8)
         ttk.Button(buttons, text="Open .env",
                    command=lambda: self.open_file(ROOT / ".env")).pack(side="left")
+        ttk.Button(buttons, text="Reboot selected", command=self.reboot_selected,
+                   style="Danger.TButton").pack(side="left", padx=8)
         ttk.Button(buttons, text="Configure selected",
                    command=self.configure_selected).pack(side="right")
         ttk.Button(buttons, text="Configure all",
@@ -1163,6 +1165,13 @@ class ProvisionerApp(tk.Tk):
             messagebox.showinfo("No devices selected", "Select at least one device.")
             return
         self._run_ansible(targets)
+
+    def reboot_selected(self):
+        targets = [name for name, var in self.remote_checks.items() if var.get()]
+        if not targets:
+            messagebox.showinfo("No devices selected", "Select at least one device.")
+            return
+        self.run_playbook("reboot.yml", targets, {}, "Reboot")
 
     def configure_all(self):
         self._run_ansible(list(self.device_names))

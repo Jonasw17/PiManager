@@ -1,0 +1,18 @@
+---
+# Reboots every selected Pi and waits until it answers over SSH again.
+- name: Reboot the Pis
+  hosts: raspberry_pis
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Reboot and wait for the Pi to come back
+      ansible.builtin.reboot:
+        msg: "Reboot requested from the Raspberry Pi Provisioning Manager"
+        reboot_timeout: 600
+        post_reboot_delay: 5
+      register: rebooted
+
+    - name: Report
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: back online after {{ rebooted.elapsed }} s"
