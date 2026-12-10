@@ -12,6 +12,7 @@ from datetime import datetime
 from provisioning import folders
 from provisioning.profile import load_lists, save_lists, parse_names, ensure_profile
 from provisioning.remote import to_wsl_path
+from provisioning.widgets import RangeSelect
 
 DOWNLOAD_DIR = Path(__file__).resolve().parent.parent / "downloads"
 # Pseudo file systems that tar cannot (or should not) pack.
@@ -24,6 +25,7 @@ class ToolsTab:
         self.frame = frame
         self.profile_path = profile_path
         self.target_vars = {}
+        self.target_range = RangeSelect()
         self.source = tk.StringVar()
         self.dest = tk.StringVar(value="~/projects/")
         self.contents_only = tk.BooleanVar(value=False)
@@ -53,6 +55,7 @@ class ToolsTab:
         side.pack(side="right")
         ttk.Button(side, text="All", width=6, command=lambda: self._set_all(True)).pack(side="left")
         ttk.Button(side, text="None", width=6, command=lambda: self._set_all(False)).pack(side="left", padx=4)
+        ttk.Label(side, text="Shift-click: range", style="Muted.TLabel").pack(side="left", padx=(6, 0))
         self.rebuild_targets()
 
         send = ttk.LabelFrame(f, text="1. Send a file or folder to the Pis", padding=8)
@@ -193,11 +196,13 @@ class ToolsTab:
         for widget in self.target_grid.winfo_children():
             widget.destroy()
         self.target_vars = {}
+        self.target_range.clear()
         for i, name in enumerate(self.app.device_names):
             var = tk.BooleanVar(value=previous.get(name, True))
             self.target_vars[name] = var
-            ttk.Checkbutton(self.target_grid, text=name, variable=var).grid(
-                row=i // 6, column=i % 6, sticky="w", padx=(0, 20), pady=2)
+            check = ttk.Checkbutton(self.target_grid, text=name, variable=var)
+            check.grid(row=i // 6, column=i % 6, sticky="w", padx=(0, 20), pady=2)
+            self.target_range.add(check, var)
 
     def _set_all(self, value):
         for var in self.target_vars.values():

@@ -50,3 +50,41 @@ class ScrollFrame(ttk.Frame):
                 if current > 0 and current != limit:
                     child.configure(wraplength=limit)
             self._rewrap(child, limit)
+
+
+class RangeSelect:
+    """Shift-click support for a list of check boxes.
+
+    A normal click remembers the box. A shift-click sets every box between the remembered
+    one and the clicked one (both included) to the new state of the clicked box."""
+
+    def __init__(self):
+        self.vars = []
+        self.anchor = None
+
+    def clear(self):
+        self.vars = []
+        self.anchor = None
+
+    def add(self, check, var):
+        index = len(self.vars)
+        self.vars.append(var)
+        check.bind("<Button-1>", lambda _e: self._remember(index), add="+")
+        check.bind("<Shift-Button-1>", lambda _e: self._range(index))
+
+    def set_all(self, value):
+        for var in self.vars:
+            var.set(value)
+
+    def _remember(self, index):
+        self.anchor = index
+
+    def _range(self, index):
+        value = not self.vars[index].get()
+        start = index if self.anchor is None or self.anchor >= len(self.vars) else self.anchor
+        lo, hi = sorted((start, index))
+        for var in self.vars[lo:hi + 1]:
+            var.set(value)
+        self.anchor = index
+        # Stop the normal click handling, otherwise the clicked box would toggle back.
+        return "break"

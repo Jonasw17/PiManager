@@ -159,7 +159,9 @@ from `.env`** into `generated/inventory.ini` every time you run a playbook from 
 
 The **Remote configuration** tab runs `remote/site.yml` through WSL on the ticked Pis (**Configure selected**
 or **Configure all**): apt update, a full `dist` upgrade, the package lists from `config/profile.yaml`, and the
-`~/projects` folder. **Reboot selected** restarts the ticked Pis (`remote/reboot.yml`) and waits until each
+`~/projects` folder. **All** and **None** tick or untick every Pi. Shift-click a Pi to tick or untick every
+Pi between it and the Pi clicked before (this also works under Target Pis on the Files and packages tab).
+**Reboot selected** restarts the ticked Pis (`remote/reboot.yml`) and waits until each
 one answers over SSH again (up to 10 minutes); the Activity log shows how long each Pi took. Every playbook
 run from the app asks for a confirmation first. Ansible output is shown in
 the Activity log and appended to `logs/ansible.log`. Only one Ansible run can be active at a time. The project

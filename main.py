@@ -50,6 +50,7 @@ from provisioning.config import (load_settings, write_inventory, load_env, ensur
                                  ENV_SECTIONS, ENV_SHORT)
 from provisioning import ssh_test, theme
 from provisioning.usb import detect_usb_disks, safe_disk_label, eject_disk
+from provisioning.widgets import RangeSelect
 from provisioning.cloudinit import write_cloud_init
 from provisioning.flasher import find_imager, flash_image
 from provisioning.profile import ensure_profile, load_lists
@@ -373,6 +374,15 @@ class ProvisionerApp(tk.Tk):
                   wraplength=900).pack(anchor="w", pady=8)
 
         self.remote_checks = {}
+        self.remote_range = RangeSelect()
+        pick = ttk.Frame(frame)
+        pick.pack(fill="x")
+        ttk.Button(pick, text="All", width=6,
+                   command=lambda: self.remote_range.set_all(True)).pack(side="left")
+        ttk.Button(pick, text="None", width=6,
+                   command=lambda: self.remote_range.set_all(False)).pack(side="left", padx=4)
+        ttk.Label(pick, text="Shift-click a Pi to tick or untick every Pi between it and the previous click.",
+                  style="Muted.TLabel").pack(side="left", padx=10)
         self.remote_grid = ttk.Frame(frame)
         self.remote_grid.pack(anchor="w", pady=8)
         self._rebuild_remote_checks()
@@ -893,11 +903,13 @@ class ProvisionerApp(tk.Tk):
         for widget in self.remote_grid.winfo_children():
             widget.destroy()
         self.remote_checks = {}
+        self.remote_range.clear()
         for i, name in enumerate(self.device_names):
             var = tk.BooleanVar(value=previous.get(name, True))
             self.remote_checks[name] = var
-            ttk.Checkbutton(self.remote_grid, text=name, variable=var).grid(
-                row=i // 3, column=i % 3, sticky="w", padx=(0, 30), pady=5)
+            check = ttk.Checkbutton(self.remote_grid, text=name, variable=var)
+            check.grid(row=i // 3, column=i % 3, sticky="w", padx=(0, 30), pady=5)
+            self.remote_range.add(check, var)
 
     def _render_tree(self, keep=()):
         for item in self.tree.get_children():
