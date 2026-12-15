@@ -94,8 +94,13 @@ STEPS = [
     ("esp", "What happens on the ESP32", [
         "Every ESP32 has a bootloader in its ROM that can never be erased. esptool uses it like this:",
         "- It toggles the DTR and RTS lines of the serial port. On dev boards these are wired to the EN "
-        "(reset) and BOOT pins, so the chip restarts in download mode. That is why you do not have to "
-        "press BOOT.",
+        "(reset) and BOOT pins (on an S3/C3/C6 the native USB port does the same internally), so the chip "
+        "restarts in download mode without pressing BOOT.",
+        "- Exception: firmware that runs its own USB device (TinyUSB, for example the Waveshare Thermal "
+        "demo) takes over the native USB port of an S3/C3/C6. esptool then cannot restart the chip, and "
+        "BOOT must be held while plugging the board in. A board's separate UART USB port (CH343, CP2102, "
+        "/dev/ttyUSB*) always works. Check with Also read chip type and MAC: if the chip answers, no BOOT "
+        "is needed.",
         "- It loads a small helper program (the stub) into the chip's RAM to flash faster.",
         "- It erases the needed flash sectors and writes the firmware in compressed blocks.",
         "- It checks the written data (Hash of data verified) and resets the board, so the new firmware "
@@ -103,8 +108,8 @@ STEPS = [
     ]),
     ("problems", "When it does not work", [
         "- Failed to connect or Wrong boot mode: the board does not enter download mode by itself. Try "
-        "115200 baud or another cable. A bare module or a board that needs BOOT held cannot be flashed "
-        "remotely.",
+        "115200 baud or another cable. If the firmware uses the native USB port itself (TinyUSB), connect "
+        "the Pi to the board's UART port, or hold BOOT while plugging the board in.",
         "- Port is busy or Permission denied: another program on the Pi has the serial port open, for "
         "example a serial monitor or your own script. Stop it (sudo fuser -k /dev/ttyUSB0) and try again.",
         "- No USB serial port found: the board is not connected, or the port filter matches nothing. Use "

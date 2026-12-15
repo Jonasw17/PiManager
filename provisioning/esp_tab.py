@@ -134,7 +134,8 @@ class EspTab:
                              "The Pis work in parallel, the boards on one Pi one after the other. "
                              "Close anything on the Pi that keeps the serial port open (a serial monitor or "
                              "your own script), or the port is busy. Most dev boards switch to flash mode by "
-                             "themselves. Boards that need the BOOT button held cannot be flashed remotely. "
+                             "themselves. If the firmware uses the native USB port itself (TinyUSB), BOOT must be held: test with "
+                             "Also read chip type and MAC. "
                              "Use 115200 baud if flashing fails at higher speeds.",
                   style="Muted.TLabel", wraplength=900).grid(row=3, column=0, columnspan=4, sticky="ew",
                                                              pady=(6, 0))

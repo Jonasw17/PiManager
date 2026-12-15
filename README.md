@@ -482,8 +482,13 @@ Notes:
   it works on every Pi OS version and CPU. This happens once per Pi; later runs only check the files. To use
   another esptool version, replace the wheels in that folder (`pip wheel --no-deps esptool==<version>
   pyserial intelhex`); esptool 5 needs extra compiled libraries, so stay on 4.x.
-- Most dev boards switch to flash mode by themselves (esptool toggles DTR/RTS). A bare module or a board that
-  needs the BOOT button held while connecting cannot be flashed remotely.
+- **When is the BOOT button needed?** esptool switches the board to flash mode by itself (it toggles DTR/RTS)
+  when the board has a USB-to-serial chip (CP2102, CH340/CH343, `/dev/ttyUSB*`), and for an ESP32-S3/C3/C6 on
+  its native USB port (`/dev/ttyACM*`) as long as the running firmware leaves that port alone. Firmware that
+  runs its own USB device (TinyUSB, for example the Waveshare Thermal demo) takes the native port over, and
+  then BOOT must be held while plugging the board in, so it cannot be re-flashed remotely. Use the board's
+  "UART" USB port for the Pi when it has one, or have the firmware offer a "reboot to download mode" command.
+  Test it with **Also read chip type and MAC**: if the chip answers, flashing works without BOOT.
 - Only one program can use a serial port. Stop a serial monitor or your own script on the Pi that reads the
   ESP, or esptool reports that the port is busy.
 - All matching boards get the same firmware. Use the port filter to give different boards different firmware.
