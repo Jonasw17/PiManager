@@ -12,6 +12,7 @@ from tkinter import ttk, filedialog, messagebox
 
 from provisioning.remote import to_wsl_path
 from provisioning.ui import page_header, card, TargetChips, autowrap
+from provisioning.esp_help import EspHelp
 
 REMOTE_DIR = "/var/tmp/pimanager-esp"   # must match esp_dir in remote/esp_flash.yml
 IMAGE_ROWS = 4
@@ -51,17 +52,20 @@ class EspTab:
         self.erase_all = tk.BooleanVar(value=False)
         self.probe = tk.BooleanVar(value=False)
         self.layout_hint = tk.StringVar()
+        self.help = EspHelp(app)
         self._build()
         self._apply_layout()
 
     # ------------------------------------------------------------------
     def _build(self):
         f = self.frame
-        page_header(f, "ESP32 boards", "Flash ESP32 boards that are connected to the Pis over USB")
+        actions = page_header(f, "ESP32 boards", "Flash ESP32 boards that are connected to the Pis over USB")
+        ttk.Button(actions, text="How it works", command=self.help.show).pack(side="right")
         TargetChips(f, self.app).pack(fill="x", pady=(0, 10))
 
         box = card(f, "1. Which boards")
         box.pack(fill="x", pady=(0, 12))
+        self._info_link(box, "ports")
         ports = ttk.Frame(box)
         ports.pack(fill="x")
         ports.columnconfigure(1, weight=1)
@@ -80,6 +84,7 @@ class EspTab:
 
         box = card(f, "2. Firmware")
         box.pack(fill="x", pady=(0, 12))
+        self._info_link(box, "firmware")
         fw = ttk.Frame(box)
         fw.pack(fill="x")
         fw.columnconfigure(2, weight=1)
@@ -108,6 +113,7 @@ class EspTab:
 
         box = card(f, "3. Flash")
         box.pack(fill="x", pady=(0, 12))
+        self._info_link(box, "flash")
         opts = ttk.Frame(box)
         opts.pack(fill="x")
         ttk.Label(opts, text="Chip:").grid(row=0, column=0, sticky="w")
@@ -137,6 +143,11 @@ class EspTab:
             for widget in box.winfo_children():
                 if isinstance(widget, ttk.Label) and str(widget.cget("wraplength")) == "900":
                     autowrap(widget)
+
+    def _info_link(self, box, step):
+        """A 'More info' link in the top right corner of a card, next to its title."""
+        ttk.Button(box, text="More info", style="Link.TButton",
+                   command=lambda: self.help.show(step)).place(relx=1.0, x=0, y=-4, anchor="ne")
 
     # ------------------------------------------------------------------
     def rebuild_targets(self):

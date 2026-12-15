@@ -69,7 +69,7 @@ Modules in `provisioning/`:
 | `netconfig.py` | Hostname and static IP / DHCP changes |
 | `adopt.py`, `adopt_dialog.py`, `netscan.py`, `winssh.py` | Adding running Pis, network scan, diagnosis |
 | `metrics.py`, `monitor_tab.py` | Monitoring and CSV logging |
-| `esp_tab.py` | ESP32 boards page (flashing the ESP32 boards on the Pis) |
+| `esp_tab.py`, `esp_help.py` | ESP32 boards page (flashing the ESP32 boards on the Pis) and its help window |
 | `ui.py`, `devices_page.py`, `detail_page.py` | Sidebar and shared widgets, Devices page, Pi detail page |
 | `provision_page.py`, `activity_page.py` | Provision wizard, Activity page with the job history |
 | `ip_fields.py`, `help_tab.py`, `wslconfig.py`, `widgets.py`, `theme.py` | Settings fields, Setup check page, WSL setting, layout, light and dark theme |
@@ -438,6 +438,10 @@ native USB (ESP32-S3, -C3, -C6). The **ESP32 boards** page sends a firmware file
 and flashes it with [esptool](https://docs.espressif.com/projects/esptool/) on the Pi itself, so the boards
 never have to be connected to the PC. Compiling stays on the PC (Arduino IDE, PlatformIO or ESP-IDF).
 
+New to ESP32? The **How it works** button at the top of the page opens a help window that explains what an
+ESP32 is, the words used on the page, every step in detail, what happens on the board and what to do when it
+fails. The **More info** link on every card opens it at that step.
+
 How it works:
 
 1. **Which boards.** **List connected ESPs** shows every USB serial port on every selected Pi in the Activity page,
@@ -476,7 +480,8 @@ Notes:
 - Only one program can use a serial port. Stop a serial monitor or your own script on the Pi that reads the
   ESP, or esptool reports that the port is busy.
 - All matching boards get the same firmware. Use the port filter to give different boards different firmware.
-- Files: `provisioning/esp_tab.py`, `remote/esp_list.yml`, `remote/esp_flash.yml`.
+- Files: `provisioning/esp_tab.py`, `provisioning/esp_help.py` (help window), `remote/esp_list.yml`,
+  `remote/esp_flash.yml`.
 - Command line equivalent: `cd remote && ansible-playbook -i ../generated/inventory.ini esp_list.yml --limit pi-01`
 - By hand on a Pi: `ls -l /dev/serial/by-id/`, then `sudo apt install esptool` and
   `esptool --port /dev/ttyUSB0 chip_id`.
