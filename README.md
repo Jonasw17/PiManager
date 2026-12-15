@@ -11,7 +11,8 @@ It can:
 - send, download and delete files, list folders and files, and manage packages on all Pis,
 - install a health logger service (pi-health.service) on the Pis,
 - change hostname or IP address of a running Pi,
-- monitor RAM, CPU temperature, core voltage and power status, with CSV logging.
+- monitor RAM, CPU temperature, core voltage and power status, with CSV logging,
+- flash ESP32 boards that are connected to the Pis over USB (esptool runs on the Pis).
 
 ## Important scope and safety notes
 
@@ -44,7 +45,8 @@ config/
   wslconfig_declined.txt  Only exists after you chose "never ask again" for WSL mirrored networking
   devices.yaml        Not read by the current code
 provisioning/         The Python modules (see the sections below)
-remote/               Ansible playbooks: site.yml, packages.yml, transfer.yml, download.yml, remove.yml, pi_health.yml
+remote/               Ansible playbooks: site.yml, packages.yml, transfer.yml, download.yml, remove.yml, pi_health.yml,
+                      esp_list.yml, esp_flash.yml
 remote/files/         Files that playbooks copy to the Pis (pi_health_logger.py)
 downloads/            Created by the app: files downloaded from the Pis, one folder per Pi
 generated/            Created by the app: inventory.ini and the per-Pi cloud-init files
@@ -67,6 +69,7 @@ Modules in `provisioning/`:
 | `netconfig.py` | Hostname and static IP / DHCP changes |
 | `adopt.py`, `adopt_dialog.py`, `netscan.py`, `winssh.py` | Adding running Pis, network scan, diagnosis |
 | `metrics.py`, `monitor_tab.py` | Monitoring and CSV logging |
+| `esp_tab.py` | ESP32 flashing tab (flashing the ESP32 boards on the Pis) |
 | `ip_fields.py`, `help_tab.py`, `wslconfig.py`, `widgets.py`, `theme.py` | Settings fields, help tab, WSL setting, layout, themes |
 
 ## 1. Install prerequisites
@@ -393,8 +396,65 @@ WSL distro on this PC. File: `provisioning/wslconfig.py`.
 - **pi-health.service installed but no logs:** open a terminal to the Pi and run
   `systemctl status pi-health.service` and `journalctl -u pi-health.service -n 50`. Check that
   `remote/files/pi_health_logger.py` exists on this PC, because the playbook copies it from there.
+- **List connected ESPs shows 0 ports:** the board is not powered, or the USB cable is a charge-only cable
+  without data lines. Run `dmesg | tail` on the Pi right after plugging it in.
+- **ESP flashing fails with "Failed to connect" or "Wrong boot mode":** the board does not enter flash mode by
+  itself. Try 115200 baud, another cable, or hold BOOT on the board while it connects.
+- **ESP flashing fails with "port is busy" or "Permission denied":** another program on the Pi has the serial
+  port open. Stop it (for example `sudo fuser -k /dev/ttyUSB0`) and try again.
 
-## 15. Possible next implementation steps if I got time
+## 15. ESP32 flashing tab
+
+ESP32 boards that are plugged into a Pi with a USB cable show up on that Pi as a serial port: `/dev/ttyUSB0`,
+`/dev/ttyUSB1`, ... for boards with a USB-to-serial chip (CP2102, CH340) and `/dev/ttyACM0`, ... for boards with
+native USB (ESP32-S3, -C3, -C6). The **ESP32 flashing** tab sends a firmware file from this PC to the ticked Pis
+and flashes it with [esptool](https://docs.espressif.com/projects/esptool/) on the Pi itself, so the boards
+never have to be connected to the PC. Compiling stays on the PC (Arduino IDE, PlatformIO or ESP-IDF).
+
+How it works:
+
+1. **Which boards.** **List connected ESPs** shows every USB serial port on every ticked Pi in the Activity log,
+   with its `/dev/serial/by-id` name (USB chip and serial number) and its `/dev/serial/by-path` name (the USB
+   socket it is plugged into). Tick **Also read chip type and MAC** to ask every board for its chip with
+   `esptool chip_id`; this restarts the boards. Nothing else is changed. Uses `remote/esp_list.yml`.
+   The **Port filter** limits every action to matching ports, for example `ttyUSB0`, `CP2102`, `CH340` or a
+   USB socket such as `usb-0:1.2`. Leave it empty to use every ESP on the ticked Pis. Two boards with the same
+   USB chip and no serial number get the same by-id name, so use the USB socket (by-path) to tell them apart.
+2. **Firmware.** Choose a layout:
+   - **Merged binary (one file at 0x0)**, the easiest. One `.bin` that holds the bootloader, partition table
+     and app. Arduino IDE: *Sketch > Export Compiled Binary* (the `*.merged.bin` file). PlatformIO or ESP-IDF:
+     `esptool merge_bin`.
+   - **Separate files** for the classic ESP32 (bootloader at `0x1000`) or the ESP32-S3/C3/C6 (bootloader at
+     `0x0`): bootloader, partitions (`0x8000`), `boot_app0.bin` (`0xe000`, Arduino only) and the app (`0x10000`).
+     Leave a row empty when you do not have that file.
+   - **Custom**: type the offset (hex) for every file, for example from PlatformIO's verbose upload output.
+3. **Flash.** Choose the chip (`auto` detects it) and the speed (460800 baud by default; use 115200 if a long
+   USB cable or a hub makes it fail). **Erase the whole flash first** also clears saved Wi-Fi settings and
+   other NVS data. **Flash the ESPs on the selected Pis** runs `remote/esp_flash.yml`:
+   - installs the `esptool` package on the Pi when it is missing (needs internet the first time),
+   - copies the files to `/var/tmp/pimanager-esp/` on the Pi,
+   - runs `esptool --chip <chip> --port <port> --baud <speed> write_flash <offset> <file> ...` for every
+     matching port, one board after the other (the Pis work in parallel). esptool verifies the written data
+     and restarts the board afterwards,
+   - removes the files again and reports `OK` or `FAILED` per board in the Activity log (the full esptool
+     output is in `logs/ansible.log`). A Pi with a failed board is marked as failed.
+
+   **Erase flash only** wipes the firmware and all data of the matching boards (`esptool erase_flash`).
+
+Notes:
+
+- esptool runs as root on the Pi, so the Pi user does not have to be in the `dialout` group.
+- Most dev boards switch to flash mode by themselves (esptool toggles DTR/RTS). A bare module or a board that
+  needs the BOOT button held while connecting cannot be flashed remotely.
+- Only one program can use a serial port. Stop a serial monitor or your own script on the Pi that reads the
+  ESP, or esptool reports that the port is busy.
+- All matching boards get the same firmware. Use the port filter to give different boards different firmware.
+- Files: `provisioning/esp_tab.py`, `remote/esp_list.yml`, `remote/esp_flash.yml`.
+- Command line equivalent: `cd remote && ansible-playbook -i ../generated/inventory.ini esp_list.yml --limit pi-01`
+- By hand on a Pi: `ls -l /dev/serial/by-id/`, then `sudo apt install esptool` and
+  `esptool --port /dev/ttyUSB0 chip_id`.
+
+## 16. Possible next implementation steps if I got time
 
 - Add a dry-run mode and preflight validation for every target before an Ansible run.
 - Add per-device progress bars for flashing and Ansible runs.

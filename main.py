@@ -56,6 +56,7 @@ from provisioning.flasher import find_imager, flash_image
 from provisioning.profile import ensure_profile, load_lists
 from provisioning.remote import build_command, to_wsl_path
 from provisioning.tools_tab import ToolsTab
+from provisioning.esp_tab import EspTab
 from provisioning.widgets import ScrollFrame
 from provisioning.ip_fields import IpFields
 from provisioning.help_tab import HelpTab
@@ -269,6 +270,7 @@ class ProvisionerApp(tk.Tk):
         self.flash_tab = ScrollFrame(tabs)
         self.remote_tab = ScrollFrame(tabs)
         self.tools_tab = ScrollFrame(tabs)
+        self.esp_tab = ScrollFrame(tabs)
         self.ssh_tab = ScrollFrame(tabs)
         self.net_tab = ScrollableTab(tabs)
         self.settings_tab = ScrollFrame(tabs)
@@ -277,6 +279,7 @@ class ProvisionerApp(tk.Tk):
         tabs.add(self.flash_tab, text="USB flashing")
         tabs.add(self.remote_tab, text="Remote configuration")
         tabs.add(self.tools_tab, text="Files and packages")
+        tabs.add(self.esp_tab, text="ESP32 flashing")
         tabs.add(self.ssh_tab, text="SSH test")
         tabs.add(self.net_tab, text="Network and hostname")
         tabs.add(self.monitor_tab, text="Monitoring")
@@ -286,6 +289,7 @@ class ProvisionerApp(tk.Tk):
         self._build_flash_tab()
         self._build_remote_tab()
         self.tools = ToolsTab(self, self.tools_tab.body, PROFILE_PATH)
+        self.esp = EspTab(self, self.esp_tab.body)
         self._build_ssh_tab()
         self._build_net_tab()
         self._build_settings_tab()
@@ -1002,6 +1006,7 @@ class ProvisionerApp(tk.Tk):
             self._render_tree(keep=self.tree.selection())
             self._rebuild_remote_checks()
             self.tools.rebuild_targets()
+            self.esp.rebuild_targets()
             self.monitor.rebuild()
             self.header_text.set(self._header_label())
             changes.append(f"{len(names)} Pis ({names[0]} to {names[-1]})")
