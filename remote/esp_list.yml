@@ -47,21 +47,12 @@
     - name: Read the chip type and MAC
       when: esp_probe | bool and esp_rows | length > 0
       block:
-        - name: Install esptool
-          ansible.builtin.apt:
-            name: esptool
-            state: present
-            update_cache: true
-            cache_valid_time: 86400
-
-        - name: Find the esptool command
-          ansible.builtin.shell: command -v esptool || command -v esptool.py
-          register: tool
-          changed_when: false
+        - name: Make esptool available (copied from this PC, no internet needed)
+          ansible.builtin.include_tasks: tasks/esptool.yml
 
         - name: Ask every board for its chip type and MAC
           ansible.builtin.command:
-            argv: ["{{ tool.stdout }}", "--port", "{{ item.split('|')[0] }}", "chip_id"]
+            argv: "{{ esp_tool + ['--port', item.split('|')[0], 'chip_id'] }}"
           loop: "{{ esp_rows }}"
           register: probed
           failed_when: false

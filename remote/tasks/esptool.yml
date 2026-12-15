@@ -1,0 +1,60 @@
+---
+# Makes esptool available on a Pi WITHOUT internet. Included by esp_list.yml and esp_flash.yml.
+# The pure-Python wheels in remote/files/esptool/ (esptool, pyserial, intelhex) are copied to
+# the Pi over SSH and unpacked with the Pi's own python3. Nothing is installed with apt or pip,
+# so it works on every Pi OS version and CPU. The copy only happens the first time (or after
+# the wheels in remote/files/esptool/ change).
+# Sets esp_tool: the command (a list) that starts esptool.
+- name: Find the bundled esptool files
+  ansible.builtin.set_fact:
+    esp_wheels: "{{ query('ansible.builtin.fileglob', playbook_dir ~ '/files/esptool/*.whl') | sort }}"
+    esp_tool_dir: /opt/pimanager/esptool
+
+- name: Check that the esptool files are present on this PC
+  ansible.builtin.assert:
+    that: esp_wheels | length > 0
+    fail_msg: "remote/files/esptool/*.whl is missing on this PC"
+    quiet: true
+
+- name: Create the esptool folder on the Pi
+  ansible.builtin.file:
+    path: "{{ esp_tool_dir }}/wheels"
+    state: directory
+    mode: "0755"
+
+- name: Copy esptool to the Pi
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ esp_tool_dir }}/wheels/{{ item | basename }}"
+    mode: "0644"
+  loop: "{{ esp_wheels }}"
+  loop_control:
+    label: "{{ item | basename }}"
+  register: esp_wheel_copy
+
+- name: Check whether esptool is unpacked
+  ansible.builtin.stat:
+    path: "{{ esp_tool_dir }}/lib/esptool/__init__.py"
+    get_checksum: false
+  register: esp_unpacked
+
+- name: Unpack esptool
+  ansible.builtin.shell: |
+    set -e
+    rm -rf lib && mkdir lib
+    for wheel in {{ esp_wheels | map('basename') | map('quote') | join(' ') }}; do
+      python3 -m zipfile -e "wheels/$wheel" lib
+    done
+  args:
+    chdir: "{{ esp_tool_dir }}"
+  when: esp_wheel_copy.changed or not esp_unpacked.stat.exists
+
+- name: Set the esptool command
+  ansible.builtin.set_fact:
+    esp_tool: ["env", "PYTHONPATH={{ esp_tool_dir }}/lib", "python3", "-m", "esptool"]
+
+- name: Check that esptool starts
+  ansible.builtin.command:
+    argv: "{{ esp_tool + ['version'] }}"
+  register: esp_version
+  changed_when: false

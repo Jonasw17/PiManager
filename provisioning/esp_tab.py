@@ -130,7 +130,7 @@ class EspTab:
                    style="Accent.TButton").pack(side="left")
         ttk.Button(btns, text="Erase flash only", command=self.erase,
                    style="Danger.TButton").pack(side="left", padx=(8, 0))
-        ttk.Label(opts, text="esptool is installed on the Pis when needed (needs internet the first time). "
+        ttk.Label(opts, text="esptool comes with the app and is copied to the Pis the first time (no internet needed on the Pis). "
                              "The Pis work in parallel, the boards on one Pi one after the other. "
                              "Close anything on the Pi that keeps the serial port open (a serial monitor or "
                              "your own script), or the port is busy. Most dev boards switch to flash mode by "

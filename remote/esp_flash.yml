@@ -1,5 +1,6 @@
 ---
 # Flashes (or erases) the ESP32 boards that are connected to the Pis over USB, with esptool.
+# esptool itself is copied from this PC too (tasks/esptool.yml), so the Pis need no internet.
 # The firmware files are copied from this PC to /var/tmp on the Pi, every matching port is
 # flashed one after the other, and the files are removed again. The Pis run in parallel.
 # Variables passed in by the app:
@@ -35,17 +36,8 @@
         fail_msg: "Nothing to flash: choose at least one firmware file"
         quiet: true
 
-    - name: Install esptool
-      ansible.builtin.apt:
-        name: esptool
-        state: present
-        update_cache: true
-        cache_valid_time: 86400
-
-    - name: Find the esptool command
-      ansible.builtin.shell: command -v esptool || command -v esptool.py
-      register: tool
-      changed_when: false
+    - name: Make esptool available (copied from this PC, no internet needed)
+      ansible.builtin.include_tasks: tasks/esptool.yml
 
     - name: Find the USB serial ports
       ansible.builtin.shell: |
@@ -96,7 +88,7 @@
         - name: Write the firmware to every board
           ansible.builtin.command:
             argv: >-
-              {{ [tool.stdout, '--chip', esp_chip, '--port', item, '--baud', esp_baud | string, 'write_flash']
+              {{ esp_tool + ['--chip', esp_chip, '--port', item, '--baud', esp_baud | string, 'write_flash']
                  + (['--erase-all'] if esp_erase_all | bool else []) + esp_flash_args }}
           loop: "{{ esp_ports }}"
           register: esp_run
@@ -111,7 +103,7 @@
 
     - name: Erase the whole flash of every board
       ansible.builtin.command:
-        argv: ["{{ tool.stdout }}", "--chip", "{{ esp_chip }}", "--port", "{{ item }}", "erase_flash"]
+        argv: "{{ esp_tool + ['--chip', esp_chip, '--port', item, 'erase_flash'] }}"
       loop: "{{ esp_ports }}"
       register: esp_erase_run
       failed_when: false

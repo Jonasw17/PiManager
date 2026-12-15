@@ -47,7 +47,7 @@ config/
 provisioning/         The Python modules (see the sections below)
 remote/               Ansible playbooks: site.yml, packages.yml, transfer.yml, download.yml, remove.yml, pi_health.yml,
                       esp_list.yml, esp_flash.yml
-remote/files/         Files that playbooks copy to the Pis (pi_health_logger.py)
+remote/files/         Files that playbooks copy to the Pis (pi_health_logger.py, esptool/ wheels)
 downloads/            Created by the app: files downloaded from the Pis, one folder per Pi
 generated/            Created by the app: inventory.ini and the per-Pi cloud-init files
 logs/                 flash-<name>.log, ansible.log, crash.log, connect-debug.log, folders-debug.log,
@@ -462,7 +462,8 @@ How it works:
 3. **Flash.** Choose the chip (`auto` detects it) and the speed (460800 baud by default; use 115200 if a long
    USB cable or a hub makes it fail). **Erase the whole flash first** also clears saved Wi-Fi settings and
    other NVS data. **Flash the ESPs on the selected Pis** runs `remote/esp_flash.yml`:
-   - installs the `esptool` package on the Pi when it is missing (needs internet the first time),
+   - copies esptool from this PC to the Pi the first time (`/opt/pimanager/esptool`, see below). The Pis
+     do not need internet,
    - copies the files to `/var/tmp/pimanager-esp/` on the Pi,
    - runs `esptool --chip <chip> --port <port> --baud <speed> write_flash <offset> <file> ...` for every
      matching port, one board after the other (the Pis work in parallel). esptool verifies the written data
@@ -475,6 +476,12 @@ How it works:
 Notes:
 
 - esptool runs as root on the Pi, so the Pi user does not have to be in the `dialout` group.
+- **No internet needed on the Pis.** esptool 4.14 and the two libraries it needs (pyserial, intelhex) are kept
+  in the app as plain-Python wheel files in `remote/files/esptool/`. `remote/tasks/esptool.yml` copies them to
+  `/opt/pimanager/esptool/` on the Pi over SSH and unpacks them with the Pi's own `python3` (no apt or pip), so
+  it works on every Pi OS version and CPU. This happens once per Pi; later runs only check the files. To use
+  another esptool version, replace the wheels in that folder (`pip wheel --no-deps esptool==<version>
+  pyserial intelhex`); esptool 5 needs extra compiled libraries, so stay on 4.x.
 - Most dev boards switch to flash mode by themselves (esptool toggles DTR/RTS). A bare module or a board that
   needs the BOOT button held while connecting cannot be flashed remotely.
 - Only one program can use a serial port. Stop a serial monitor or your own script on the Pi that reads the
@@ -483,8 +490,8 @@ Notes:
 - Files: `provisioning/esp_tab.py`, `provisioning/esp_help.py` (help window), `remote/esp_list.yml`,
   `remote/esp_flash.yml`.
 - Command line equivalent: `cd remote && ansible-playbook -i ../generated/inventory.ini esp_list.yml --limit pi-01`
-- By hand on a Pi: `ls -l /dev/serial/by-id/`, then `sudo apt install esptool` and
-  `esptool --port /dev/ttyUSB0 chip_id`.
+- By hand on a Pi (after the app has run once on it): `ls -l /dev/serial/by-id/`, then
+  `sudo PYTHONPATH=/opt/pimanager/esptool/lib python3 -m esptool --port /dev/ttyUSB0 chip_id`.
 
 ## 16. Possible next implementation steps if I got time
 

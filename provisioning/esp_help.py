@@ -77,7 +77,8 @@ STEPS = [
         "Erase the whole flash first also wipes saved Wi-Fi settings and other stored data (NVS). Without "
         "it, only the parts that are written are replaced.",
         "Flash the ESPs on the selected Pis runs remote/esp_flash.yml. On every selected Pi it:",
-        "- installs the esptool package when it is missing (needs internet the first time),",
+        "- copies esptool from this PC to /opt/pimanager/esptool on the Pi the first time. The Pis do not "
+        "need internet: esptool comes with the app and only needs the Pi's own python3,",
         "- finds the USB serial ports and keeps the ones that match the port filter,",
         "- copies your .bin files from this PC to /var/tmp/pimanager-esp/ on the Pi,",
         "- flashes every matching board, one after the other, for example:",
@@ -110,8 +111,8 @@ STEPS = [
         "List connected ESPs without a filter.",
         "- Every matching board gets the same firmware. Use the port filter to give different boards "
         "different firmware.",
-        "- Test by hand on a Pi: ls -l /dev/serial/by-id/, then sudo apt install esptool and "
-        "esptool --port /dev/ttyUSB0 chip_id.",
+        "- Test by hand on a Pi (after the app has run once on it): ls -l /dev/serial/by-id/, then "
+        "sudo PYTHONPATH=/opt/pimanager/esptool/lib python3 -m esptool --port /dev/ttyUSB0 chip_id.",
     ]),
 ]
 
