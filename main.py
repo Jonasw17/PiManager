@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import traceback
 from pathlib import Path
 from provisioning import ssh_test, netconfig
@@ -49,18 +50,22 @@ from provisioning.config import (load_settings, write_inventory, load_env, ensur
                                  update_env_file, validate_values, ENV_FIELDS, ENV_DEFAULTS,
                                  ENV_SECTIONS, ENV_SHORT)
 from provisioning import ssh_test, theme
-from provisioning.usb import detect_usb_disks, safe_disk_label, eject_disk
-from provisioning.widgets import RangeSelect
+from provisioning.usb import detect_usb_disks, eject_disk
+from provisioning.widgets import RangeSelect, ScrollFrame
 from provisioning.cloudinit import write_cloud_init
 from provisioning.flasher import find_imager, flash_image
 from provisioning.profile import ensure_profile, load_lists
 from provisioning.remote import build_command, to_wsl_path
 from provisioning.tools_tab import ToolsTab
-from provisioning.widgets import ScrollFrame
 from provisioning.ip_fields import IpFields
 from provisioning.help_tab import HelpTab
 from provisioning.monitor_tab import MonitorTab
 from provisioning.adopt_dialog import AdoptDialog
+from provisioning.devices_page import DevicesPage
+from provisioning.detail_page import DetailPage
+from provisioning.provision_page import ProvisionPage
+from provisioning.activity_page import ActivityPage
+from provisioning.ui import Sidebar, page_header, card, set_badge
 
 ROOT = APP_DIR
 CONFIG = ROOT / "config"
@@ -69,6 +74,8 @@ LOG_DIR.mkdir(exist_ok=True)
 CONFIG.mkdir(exist_ok=True)
 PROFILE_PATH = CONFIG / "profile.yaml"
 UI_PATH = CONFIG / "ui.json"
+REACH_INTERVAL_MS = 30000
+
 
 def is_admin():
     try:
@@ -85,64 +92,28 @@ def disk_key(disk):
     """Stable identity for a drive. Disk numbers can be reused by Windows, so prefer the unique id."""
     return disk.get("uid") or f"{disk['number']}|{disk['model']}|{disk['size_bytes']}"
 
-class ScrollableTab(ttk.Frame):
-    """A tab page that scrolls when its content does not fit.
 
-    Build the tab contents inside `.body`, not inside the tab itself.
-    """
+def short_power(sample):
+    value = sample.get("throttled_value")
+    if value is None:
+        return ""
+    if value == 0:
+        return "OK"
+    if value & 0x1 or value & 0x10000:
+        return "Under-volt"
+    if value & 0x4 or value & 0x40000:
+        return "Throttled"
+    return "Warning"
 
-    def __init__(self, parent, padding=12):
-        super().__init__(parent)
-        self.canvas = tk.Canvas(self, highlightthickness=0, borderwidth=0, width=1, height=1)
-        self.vbar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
-        self.hbar = ttk.Scrollbar(self, orient="horizontal", command=self.canvas.xview)
-        self.canvas.configure(yscrollcommand=self.vbar.set, xscrollcommand=self.hbar.set)
-        self.canvas.grid(row=0, column=0, sticky="nsew")
-        self.vbar.grid(row=0, column=1, sticky="ns")
-        self.hbar.grid(row=1, column=0, sticky="ew")
-        self.rowconfigure(0, weight=1)
-        self.columnconfigure(0, weight=1)
-
-        self.body = ttk.Frame(self.canvas, padding=padding)
-        self._window = self.canvas.create_window((0, 0), window=self.body, anchor="nw")
-        self.body.bind("<Configure>", self._update)
-        self.canvas.bind("<Configure>", self._update)
-        self.refresh_theme()
-
-    def refresh_theme(self):
-        """Match the canvas background to the current ttk theme (call after switching dark mode)."""
-        self.canvas.configure(background=ttk.Style().lookup("TFrame", "background") or "#f0f0f0")
-
-    def _update(self, _event=None):
-        cw, ch = self.canvas.winfo_width(), self.canvas.winfo_height()
-        rw, rh = self.body.winfo_reqwidth(), self.body.winfo_reqheight()
-        width, height = max(cw, rw), max(ch, rh)
-        self.canvas.itemconfigure(self._window, width=width, height=height)
-        self.canvas.configure(scrollregion=(0, 0, width, height))
-
-    def _on_wheel(self, event):
-        try:
-            widget = self.winfo_containing(event.x_root, event.y_root)
-        except (KeyError, tk.TclError):
-            return
-        while widget is not None and widget is not self:
-            widget = widget.master
-        if widget is None:
-            return
-        steps = -1 if event.delta > 0 else 1
-        if event.state & 0x0001:
-            self.canvas.xview_scroll(steps, "units")
-        else:
-            self.canvas.yview_scroll(steps * 3, "units")
 
 class ProvisionerApp(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("Raspberry Pi Provisioning Manager")
-        width = min(1060, self.winfo_screenwidth() - 80)
+        width = min(1280, self.winfo_screenwidth() - 80)
         height = min(860, self.winfo_screenheight() - 120)
         self.geometry(f"{width}x{height}")
-        self.minsize(min(820, width), min(560, height))
+        self.minsize(min(900, width), min(560, height))
         self.events = queue.Queue()
         self.disks = []
         self.assignments = {}
@@ -152,8 +123,18 @@ class ProvisionerApp(tk.Tk):
         self._disk_sig = None
         self._last_scan_err = ""
         self.found_ips = {}
+        self._find_pending = 0
         self.env_dirty = False
         self._env_loading = False
+        self.pi_info = {}            # name -> what the app knows about that Pi (status, metrics, ssh)
+        self.log_lines = []
+        self.scroll_frames = []
+        self.pages = {}
+        self.current_page = None
+        self.sel = {}                # name -> BooleanVar: the shared Pi selection
+        self.range = RangeSelect()
+        self.selection_listeners = []
+        self._sel_pending = False
         try:
             self.env_created = ensure_env_file(ENV_PATH)
         except OSError:
@@ -166,74 +147,106 @@ class ProvisionerApp(tk.Tk):
         self.ssh_public_key = tk.StringVar(value=self.settings.ssh_public_key)
         self.username = tk.StringVar(value=self.settings.username)
         self.imager_path = tk.StringVar(value=self.settings.imager_path or find_imager() or "")
+        self.trust_new = tk.BooleanVar(value=True)
         self.status = tk.StringVar(
             value="Ready" if self.settings.env_found else "No .env file found: copy .env.example to .env")
+        self.admin_text = tk.StringVar(value="")
         self.theme_mode = theme.load_choice(UI_PATH)
+        self.colors = theme.colors(self.theme_mode)
         self.theme_button_text = tk.StringVar()
+        self._make_selection()
         self._build()
         theme.apply_theme(self, self.theme_mode)
         self.bind_all("<MouseWheel>", self._on_wheel)
-        self.bind("<Configure>", self._on_resize)
         self.refresh_disks()
         if not is_admin():
-            self.status.set("NOT running as Administrator: flashing will fail (WinError 740)")
+            self.admin_text.set("Not running as Administrator: flashing will fail")
+        self.show_page("devices")
         if self.env_created:
-            self.tabs.select(self.help_tab)
-            self.status.set("First start: follow the Help and setup tab, then fill in the Settings tab.")
+            self.show_page("setup")
+            self.status.set("First start: follow the setup check, then fill in Settings.")
             self.log_message("No .env found: created a default one at " + str(ENV_PATH))
         self.after(150, self._drain_events)
         self.after(2000, self._poll_env)
         self.after(4000, self._poll_usb)
         self.after(1200, self._check_wslconfig)
+        self.after(800, self.help.start_checks)
+        self.after(1000, self._poll_reach)
 
-    def _pack_tree(self, tree, box, **pack):
-        bar = ttk.Scrollbar(box, orient="vertical", command=tree.yview)
-        tree.configure(yscrollcommand=bar.set)
-        box.pack(fill="both", expand=True, **pack)
-        bar.pack(side="right", fill="y")
-        tree.pack(side="left", fill="both", expand=True)
+    # ------------------------------------------------------------------
+    # Layout and navigation
+    # ------------------------------------------------------------------
+    def _build(self):
+        self.sidebar = Sidebar(self, {"devices", "provision", "files", "monitor", "activity", "settings"})
+        self.sidebar.pack(side="left", fill="y")
+        main = ttk.Frame(self)
+        main.pack(side="left", fill="both", expand=True)
+        self.content = ttk.Frame(main)
+        self.content.pack(fill="both", expand=True)
+        footer = ttk.Frame(main, padding=(28, 6))
+        footer.pack(fill="x")
+        ttk.Label(footer, textvariable=self.status, style="Muted.TLabel").pack(side="left")
+        ttk.Label(footer, textvariable=self.admin_text, style="Warn.TLabel").pack(side="right")
 
-    def _on_resize(self, event):
-        """Hide the header subtitle when the window is too narrow for it."""
-        if event.widget is not self:
+        for key in ("devices", "detail", "provision", "files", "monitor", "activity", "settings", "setup"):
+            page = ScrollFrame(self.content, padding=(28, 24, 28, 24))
+            self.pages[key] = page
+            self.scroll_frames.append(page)
+
+        # The activity page is built first so jobs started by other pages can be shown.
+        self.activity = ActivityPage(self, self.pages["activity"].body)
+        self.devices = DevicesPage(self, self.pages["devices"].body)
+        self.detail = DetailPage(self, self.pages["detail"].body)
+        self.provision = ProvisionPage(self, self.pages["provision"].body)
+        self.tools = ToolsTab(self, self.pages["files"].body, PROFILE_PATH)
+        self.monitor = MonitorTab(self, self.pages["monitor"].body, LOG_DIR / "metrics")
+        self._build_settings_page()
+        self.help = HelpTab(self, self.pages["setup"].body, is_admin, str(ROOT))
+
+    def show_page(self, key):
+        if key not in self.pages:
             return
-        narrow = event.width < 960
-        shown = bool(self.header_info.winfo_manager())
-        if narrow and shown:
-            self.header_info.pack_forget()
-        elif not narrow and not shown:
-            self.header_info.pack(side="right")
+        if self.current_page and self.current_page != key:
+            self.pages[self.current_page].pack_forget()
+        self.devices.show_dock(key == "devices")
+        self.pages[key].pack(fill="both", expand=True)
+        self.current_page = key
+        self.sidebar.select("devices" if key == "detail" else key)
+        if key == "detail":
+            self.detail.refresh()
+        elif key == "provision":
+            self.provision.go(self.provision.step)
+
+    def open_detail(self, name):
+        self.detail.show(name)
+        self.show_page("detail")
 
     def _on_wheel(self, event):
-        """Scroll the active tab when the mouse is over it."""
+        """Scroll the page under the mouse. Lists and text boxes scroll themselves."""
         try:
             under = self.winfo_containing(event.x_root, event.y_root)
-
-            # Let widgets with their own scrolling handle the wheel.
-            if isinstance(under, (ttk.Treeview, tk.Text, ttk.Combobox)):
+            if isinstance(under, (ttk.Treeview, tk.Text, ttk.Combobox, ttk.Spinbox)):
                 return
-
-            tab = self.tabs.nametowidget(self.tabs.select())
-
-            if isinstance(tab, ScrollFrame):
-                tab.scroll(-1 if event.delta > 0 else 1)
-
-            elif isinstance(tab, ScrollableTab):
-                # Only scroll if the mouse is inside this tab.
-                widget = under
-                while widget is not None and widget is not tab:
-                    widget = widget.master
-
-                if widget is tab:
-                    steps = -1 if event.delta > 0 else 1
-
-                    if event.state & 0x0001:
-                        tab.canvas.xview_scroll(steps, "units")
-                    else:
-                        tab.canvas.yview_scroll(steps * 3, "units")
-
+            if under is not None and str(under).startswith(str(self.sidebar)):
+                return
+            page = self.pages.get(self.current_page)
+            if page is not None:
+                page.scroll(-1 if event.delta > 0 else 1)
         except Exception:
             pass
+
+    def colored_trees(self):
+        return [getattr(self, "tree", None), self.monitor.tree, self.help.tree, self.tools.folder_tree,
+                self.activity.tree]
+
+    def text_widgets(self):
+        return [(self.activity.output, True), (self.detail.history, False),
+                (self.tools.install_text, True), (self.tools.remove_text, True)]
+
+    def retheme(self):
+        self.devices.retheme()
+        self.activity.retheme()
+        set_badge(self.detail.badge, self.detail.badge.cget("text"), getattr(self.detail.badge, "kind", "unknown"))
 
     def _check_wslconfig(self):
         from provisioning import wslconfig
@@ -245,205 +258,68 @@ class ProvisionerApp(tk.Tk):
         theme.apply_theme(self, mode)
 
     def _header_label(self):
-        return f"{len(self.device_names)} x Raspberry Pi 4 - Raspberry Pi OS Lite"
+        return f"{len(self.device_names)} x Raspberry Pi 4 · Raspberry Pi OS Lite"
 
-    def _build(self):
-        root = ttk.Frame(self, padding=14)
-        root.pack(fill="both", expand=True)
-
-        header = ttk.Frame(root)
-        header.pack(fill="x")
-        ttk.Label(header, text="Raspberry Pi Provisioning Manager", style="Title.TLabel",
-                  font=("Segoe UI", 18, "bold")).pack(side="left")
-        ttk.Button(header, textvariable=self.theme_button_text,
-                   command=self.toggle_theme).pack(side="right", padx=(12, 0))
-        self.header_info = ttk.Label(header, textvariable=self.header_text, style="Muted.TLabel")
-        self.header_info.pack(side="right")
-
-        paned = ttk.PanedWindow(root, orient="vertical")
-        paned.pack(fill="both", expand=True, pady=(14, 8))
-        tabs = ttk.Notebook(paned)
-        paned.add(tabs, weight=8)
-        self.tabs = tabs
-
-        self.flash_tab = ScrollFrame(tabs)
-        self.remote_tab = ScrollFrame(tabs)
-        self.tools_tab = ScrollFrame(tabs)
-        self.ssh_tab = ScrollFrame(tabs)
-        self.net_tab = ScrollableTab(tabs)
-        self.settings_tab = ScrollFrame(tabs)
-        self.help_tab = ScrollFrame(tabs)
-        self.monitor_tab = ScrollFrame(tabs)
-        tabs.add(self.flash_tab, text="USB flashing")
-        tabs.add(self.remote_tab, text="Remote configuration")
-        tabs.add(self.tools_tab, text="Files and packages")
-        tabs.add(self.ssh_tab, text="SSH test")
-        tabs.add(self.net_tab, text="Network and hostname")
-        tabs.add(self.monitor_tab, text="Monitoring")
-        tabs.add(self.settings_tab, text="Settings (.env)")
-        tabs.add(self.help_tab, text="Help and setup")
-
-        self._build_flash_tab()
-        self._build_remote_tab()
-        self.tools = ToolsTab(self, self.tools_tab.body, PROFILE_PATH)
-        self._build_ssh_tab()
-        self._build_net_tab()
-        self._build_settings_tab()
-        self.help = HelpTab(self, self.help_tab.body, is_admin, str(ROOT))
-        self.check_tree = self.help.tree
-        self.monitor = MonitorTab(self, self.monitor_tab.body, LOG_DIR / "metrics")
-        self.monitor_tree = self.monitor.tree
-
-        log_frame = ttk.LabelFrame(paned, text="Activity log", padding=6)
-        paned.add(log_frame, weight=1)
-        log_bar = ttk.Scrollbar(log_frame, orient="vertical")
-        self.log_text = tk.Text(log_frame, height=3, wrap="word", state="disabled",
-                                yscrollcommand=log_bar.set)
-        log_bar.configure(command=self.log_text.yview)
-        log_bar.pack(side="right", fill="y")
-        self.log_text.pack(side="left", fill="both", expand=True)
-
-        footer = ttk.Frame(root)
-        footer.pack(fill="x")
-        ttk.Label(footer, textvariable=self.status).pack(side="left")
-        ttk.Label(footer, text="Destructive actions require explicit confirmation",
-                  style="Warn.TLabel").pack(side="right")
-
-    def _build_flash_tab(self):
-        frame = self.flash_tab.body
-        ttk.Label(frame, text="1. Select the Raspberry Pi OS Lite image",
-                  font=("Segoe UI", 11, "bold")).pack(anchor="w")
-        image_row = ttk.Frame(frame)
-        image_row.pack(fill="x", pady=(6, 12))
-        ttk.Entry(image_row, textvariable=self.image_path).pack(side="left", fill="x", expand=True)
-        ttk.Button(image_row, text="Browse...", command=self.choose_image).pack(side="left", padx=(8, 0))
-
-        ttk.Label(frame, text="2. First-boot SSH configuration",
-                  font=("Segoe UI", 11, "bold")).pack(anchor="w")
-        config = ttk.Frame(frame)
-        config.pack(fill="x", pady=(6, 12))
-        ttk.Label(config, text="Linux username:").grid(row=0, column=0, sticky="w")
-        ttk.Entry(config, textvariable=self.username, width=18).grid(row=0, column=1, sticky="w", padx=8)
-        ttk.Label(config, text="SSH public key:").grid(row=1, column=0, sticky="nw", pady=(8, 0))
-        ttk.Entry(config, textvariable=self.ssh_public_key).grid(row=1, column=1, sticky="ew", padx=8, pady=(8, 0))
-        config.columnconfigure(1, weight=1)
-        ttk.Label(frame, text="Paste the contents of your .pub file. Password-based SSH is disabled in this starter profile.",
-                  style="Muted.TLabel").pack(anchor="w")
-
-        ttk.Separator(frame).pack(fill="x", pady=12)
-        title_row = ttk.Frame(frame)
-        title_row.pack(fill="x")
-        ttk.Label(title_row, text="3. USB drives detected",
-                  font=("Segoe UI", 11, "bold")).pack(side="left")
-        ttk.Button(title_row, text="Refresh drives", command=self.refresh_disks).pack(side="right")
-        ttk.Label(title_row, text="(updates automatically when you plug in a drive)",
-                  style="Muted.TLabel").pack(side="right", padx=8)
-
-        columns = ("disk", "model", "size", "pi", "safety")
-        tree_box = ttk.Frame(frame)
-        self.tree = ttk.Treeview(tree_box, columns=columns, show="headings", height=6, selectmode="extended")
-        for col, label, width in [
-            ("disk", "Windows disk", 110), ("model", "Model", 330),
-            ("size", "Capacity", 110), ("pi", "Assign to", 130), ("safety", "Safety", 160)
-        ]:
-            self.tree.heading(col, text=label)
-            self.tree.column(col, width=width, minwidth=60, anchor="w", stretch=True)
-        self._pack_tree(self.tree, tree_box, pady=8)
-
-        assign_row = ttk.Frame(frame)
-        assign_row.pack(fill="x")
-        ttk.Label(assign_row, text="Assign selected drive to:").pack(side="left")
-        self.assign_target = tk.StringVar(value=self.device_names[0])
-        self.assign_combo = ttk.Combobox(assign_row, textvariable=self.assign_target,
-                                         values=self.device_names, state="readonly", width=12)
-        self.assign_combo.pack(side="left", padx=8)
-        ttk.Button(assign_row, text="Assign", command=self.assign_selected).pack(side="left")
-        ttk.Button(assign_row, text="Eject selected", command=self.eject_selected).pack(side="left", padx=(16, 0))
-        ttk.Button(assign_row, text="Flash selected", command=self.flash_selected, style="Danger.TButton").pack(side="right")
-        ttk.Button(assign_row, text="Flash all assigned", command=self.flash_all, style="Danger.TButton").pack(side="right", padx=8)
-
-        ttk.Label(frame, text="Flashing erases the selected USB drive. Use Raspberry Pi Imager 2.x and a current Raspberry Pi OS Lite image.",
-                  style="Warn.TLabel", wraplength=900).pack(anchor="w", pady=(10, 0))
-
-    def _build_remote_tab(self):
-        frame = self.remote_tab.body
-        ttk.Label(frame, text="Configure already-booted Raspberry Pis over Ethernet",
-                  font=("Segoe UI", 12, "bold")).pack(anchor="w")
-        ttk.Label(frame, text="Set the DHCP-reserved IP addresses (PI_IPS) in the .env file. The Ansible inventory is generated from it. "
-                             "Install Ansible in WSL Ubuntu and make the SSH key available inside WSL.",
-                  wraplength=900).pack(anchor="w", pady=8)
-
-        self.remote_checks = {}
-        self.remote_range = RangeSelect()
-        pick = ttk.Frame(frame)
-        pick.pack(fill="x")
-        ttk.Button(pick, text="All", width=6,
-                   command=lambda: self.remote_range.set_all(True)).pack(side="left")
-        ttk.Button(pick, text="None", width=6,
-                   command=lambda: self.remote_range.set_all(False)).pack(side="left", padx=4)
-        ttk.Label(pick, text="Shift-click a Pi to tick or untick every Pi between it and the previous click.",
-                  style="Muted.TLabel").pack(side="left", padx=10)
-        self.remote_grid = ttk.Frame(frame)
-        self.remote_grid.pack(anchor="w", pady=8)
-        self._rebuild_remote_checks()
-
-        buttons = ttk.Frame(frame)
-        buttons.pack(fill="x", pady=8)
-        ttk.Button(buttons, text="Open .env",
-                   command=lambda: self.open_file(ROOT / ".env")).pack(side="left")
-        ttk.Button(buttons, text="Reboot selected", command=self.reboot_selected,
-                   style="Danger.TButton").pack(side="left", padx=8)
-        ttk.Button(buttons, text="Configure selected",
-                   command=self.configure_selected).pack(side="right")
-        ttk.Button(buttons, text="Configure all",
-                   command=self.configure_all, style="Accent.TButton").pack(side="right", padx=8)
-
-        ttk.Label(frame, text="Remote configuration is intentionally separate from USB flashing. "
-                             "It does not erase storage or reinstall the OS.",
-                  style="Ok.TLabel").pack(anchor="w", pady=8)
+    def open_logs(self):
+        LOG_DIR.mkdir(exist_ok=True)
+        os.startfile(LOG_DIR)
 
     # ------------------------------------------------------------------
-    # SSH test tab
+    # Shared selection
     # ------------------------------------------------------------------
-    def _build_ssh_tab(self):
-        frame = self.ssh_tab.body
-        ttk.Label(frame, text="Test SSH connections to the Pis",
-                  font=("Segoe UI", 12, "bold")).pack(anchor="w")
-        ttk.Label(frame, text="Port 22 is checked from Windows. The login test runs ssh inside WSL with your "
-                              "private key, the same way Ansible connects, and reports hostname, cloud-init "
-                              "status and whether the Pi has internet.",
-                  wraplength=900).pack(anchor="w", pady=8)
+    def _make_selection(self):
+        previous = {n: v.get() for n, v in self.sel.items()}
+        self.sel = {}
+        for name in self.device_names:
+            var = tk.BooleanVar(value=previous.get(name, False))
+            var.trace_add("write", lambda *_: self._selection_changed())
+            self.sel[name] = var
 
-        columns = ("pi", "ip", "found", "port", "login", "info")
-        ssh_box = ttk.Frame(frame)
-        self.ssh_tree = ttk.Treeview(ssh_box, columns=columns, show="headings", height=5,
-                                     selectmode="extended")
-        for col, label, width in [("pi", "Pi", 70), ("ip", "IP (.env)", 120), ("found", "Found on network", 130),
-                                  ("port", "Port 22", 80), ("login", "SSH login", 130), ("info", "Details", 420)]:
-            self.ssh_tree.heading(col, text=label)
-            self.ssh_tree.column(col, width=width, minwidth=50, anchor="w", stretch=True)
-        self._pack_tree(self.ssh_tree, ssh_box, pady=8)
+    def selected_names(self):
+        return [n for n in self.device_names if n in self.sel and self.sel[n].get()]
 
-        row = ttk.Frame(frame)
-        row.pack(fill="x")
-        ttk.Button(row, text="Test all", command=self.ssh_test_all, style="Accent.TButton").pack(side="left")
-        ttk.Button(row, text="Test selected", command=self.ssh_test_selected).pack(side="left", padx=8)
-        ttk.Button(row, text="Find IPs", command=self.find_ips).pack(side="left")
-        ttk.Button(row, text="Save found IPs to .env", command=self.save_found_ips).pack(side="left", padx=8)
-        ttk.Button(row, text="Forget host key (selected)", command=self.forget_selected_keys).pack(side="right")
-        ttk.Button(row, text="Add existing Pi...", command=self.open_adopt).pack(side="right", padx=8)
-        row2 = ttk.Frame(frame)
-        row2.pack(fill="x", pady=(8, 0))
-        ttk.Button(row2, text="Open terminal (selected)", command=self.open_terminals).pack(side="left")
+    def select_all(self, value):
+        for var in self.sel.values():
+            var.set(value)
 
-        self.trust_new = tk.BooleanVar(value=True)
-        ttk.Checkbutton(frame, text="Trust unknown host keys on first connection (stores them for Ansible)",
-                        variable=self.trust_new).pack(anchor="w", pady=(10, 0))
-        ttk.Label(frame, text="Find IPs looks up <name>.mshome.net, the names Windows Internet Connection "
-                              "Sharing registers for devices on the shared adapter. A Pi that was re-flashed "
-                              "has a new host key: use Forget host key before testing it again.",
-                  style="Muted.TLabel", wraplength=900).pack(anchor="w", pady=(8, 0))
-        self._rebuild_ssh_tree()
+    def _selection_changed(self):
+        if self._sel_pending:
+            return
+        self._sel_pending = True
+        self.after_idle(self._notify_selection)
+
+    def _notify_selection(self):
+        self._sel_pending = False
+        if hasattr(self, "devices"):
+            self.devices.refresh_selection()
+        for listener in list(self.selection_listeners):
+            try:
+                listener()
+            except tk.TclError:
+                pass
+
+    def _need_selection(self, names=None):
+        names = list(names) if names else self.selected_names()
+        if not names:
+            messagebox.showinfo("No Pis selected", "Select one or more Pis first (tick their cards).")
+        return names
+
+    # ------------------------------------------------------------------
+    # Pi status
+    # ------------------------------------------------------------------
+    def update_pi(self, name, **fields):
+        self.pi_info.setdefault(name, {}).update(fields)
+        self.devices.refresh(name)
+        self.detail.refresh(name)
+
+    def _poll_reach(self):
+        """Check port 22 of every Pi in the background so the cards show online or offline."""
+        for name in list(self.device_names):
+            ip = self._ip_for(name)
+            if ip:
+                threading.Thread(target=lambda n=name, i=ip: self.events.put(
+                    ("reach", (n, i, ssh_test.check_port(i)))), daemon=True).start()
+        self.after(REACH_INTERVAL_MS, self._poll_reach)
 
     def open_adopt(self):
         AdoptDialog(self, ENV_PATH)
@@ -454,27 +330,13 @@ class ProvisionerApp(tk.Tk):
         except (ValueError, IndexError):
             return ""
 
-    def _rebuild_ssh_tree(self):
-        for item in self.ssh_tree.get_children():
-            self.ssh_tree.delete(item)
-        for name in self.device_names:
-            self.ssh_tree.insert("", "end", iid=name,
-                                 values=(name, self._ip_for(name) or "-",
-                                         self.found_ips.get(name, ""), "", "", ""))
-
-    def _ssh_targets(self, selected_only):
-        names = list(self.ssh_tree.selection()) if selected_only else list(self.device_names)
-        return [n for n in names if n in self.device_names]
-
-    def ssh_test_all(self):
-        self._start_ssh_tests(self._ssh_targets(False))
-
+    # ------------------------------------------------------------------
+    # SSH tests, terminals and host keys
+    # ------------------------------------------------------------------
     def ssh_test_selected(self):
-        names = self._ssh_targets(True)
-        if not names:
-            messagebox.showinfo("Select a Pi", "Select one or more rows first.")
-            return
-        self._start_ssh_tests(names)
+        names = self._need_selection()
+        if names:
+            self._start_ssh_tests(names)
 
     def _start_ssh_tests(self, names):
         s = self.settings
@@ -483,13 +345,9 @@ class ProvisionerApp(tk.Tk):
         for name in names:
             ip = self._ip_for(name)
             if not ip:
-                self.ssh_tree.set(name, "port", "-")
-                self.ssh_tree.set(name, "login", "No IP")
-                self.ssh_tree.set(name, "info", "Set PI_IPS in .env (or use Find IPs) first.")
+                self.update_pi(name, ssh_login="No IP", ssh_info="Set its IP in Settings or use Find Pis first.")
                 continue
-            self.ssh_tree.set(name, "port", "testing...")
-            self.ssh_tree.set(name, "login", "")
-            self.ssh_tree.set(name, "info", "")
+            self.update_pi(name, ssh_login="testing...", ssh_info="")
             threading.Thread(target=self._ssh_worker,
                              args=(name, ip, s.username, s.ssh_private_key_path, s.wsl_distro, trust),
                              daemon=True).start()
@@ -499,7 +357,7 @@ class ProvisionerApp(tk.Tk):
 
     def _ssh_worker(self, name, ip, username, key, distro, trust):
         if not ssh_test.check_port(ip):
-            self.events.put(("ssh", (name, ip, "closed", "-",
+            self.events.put(("ssh", (name, ip, "closed", "Port closed",
                                      "Port 22 not reachable: Pi off, wrong IP, or SSH not running.")))
             return
         ok, status, info = ssh_test.ssh_login(ip, username, key, distro, trust)
@@ -508,9 +366,24 @@ class ProvisionerApp(tk.Tk):
     def find_ips(self):
         names = list(self.device_names)
         self.status.set("Looking up Pi names on the network...")
+        self._find_pending = len(names)
         for name in names:
             threading.Thread(target=lambda n=name: self.events.put(("found", (n, ssh_test.resolve_name(n)))),
                              daemon=True).start()
+
+    def _found_finished(self):
+        new = {n: ip for n, ip in self.found_ips.items() if n in self.device_names and ip != self._ip_for(n)}
+        missing = [n for n in self.device_names if n not in self.found_ips]
+        if new:
+            text = (f"Found {len(new)} address(es) that are not in .env yet: "
+                    + ", ".join(f"{n} {ip}" for n, ip in new.items()))
+            if missing:
+                text += f". Not found: {', '.join(missing)}."
+            self.devices.show_found(text)
+        else:
+            self.devices.show_found("")
+        self.log_message(f"Find Pis: {len(self.found_ips)} of {len(self.device_names)} found on the network.")
+        self.status.set("Name lookup finished")
 
     def save_found_ips(self):
         base = load_settings(ENV_PATH, with_temp=False)
@@ -525,34 +398,36 @@ class ProvisionerApp(tk.Tk):
         if missing:
             messagebox.showwarning("Missing addresses",
                                    "No address known for: " + ", ".join(missing) +
-                                   "\n\nPower those Pis on, wait a few minutes, then click Find IPs again.")
+                                   "\n\nPower those Pis on, wait a few minutes, then click Find Pis again.")
             return
         try:
             update_env_file(ENV_PATH, {"PI_IPS": ",".join(ips)})
             self.log_message("Saved PI_IPS to .env: " + ",".join(ips))
+            self.devices.show_found("")
         except Exception as exc:
             messagebox.showerror("Could not save .env", str(exc))
 
-    def forget_selected_keys(self):
-        names = self._ssh_targets(True)
+    def forget_selected_keys(self, names=None, then_test=False):
+        names = self._need_selection(names)
         if not names:
-            messagebox.showinfo("Select a Pi", "Select one or more rows first.")
             return
         distro = self.settings.wsl_distro
         for name in names:
             ip = self._ip_for(name)
             if not ip:
                 continue
-            threading.Thread(
-                target=lambda n=name, i=ip: self.events.put(
-                    ("log", f"{n} ({i}): " + ("host key forgotten" if (r := ssh_test.forget_host_key(i, distro))[0]
-                                              else f"could not forget host key: {r[1]}"))),
-                daemon=True).start()
+            threading.Thread(target=self._forget_worker, args=(name, ip, distro, then_test), daemon=True).start()
 
-    def open_terminals(self):
-        names = self._ssh_targets(True)
+    def _forget_worker(self, name, ip, distro, then_test):
+        ok, msg = ssh_test.forget_host_key(ip, distro)
+        self.events.put(("log", f"{name} ({ip}): " + ("host key forgotten" if ok
+                                                      else f"could not forget host key: {msg}")))
+        if then_test:
+            self.events.put(("retest", name))
+
+    def open_terminals(self, names=None):
+        names = self._need_selection(names)
         if not names:
-            messagebox.showinfo("Select a Pi", "Select one or more rows first.")
             return
         if len(names) > 4 and not messagebox.askyesno(
                 "Many windows", f"This opens {len(names)} terminal windows. Continue?"):
@@ -571,77 +446,22 @@ class ProvisionerApp(tk.Tk):
                 self.log_message(f"{name}: could not open a terminal: {exc}")
 
     # ------------------------------------------------------------------
-    # Network and hostname tab
+    # Hostname and IP (Pi detail page)
     # ------------------------------------------------------------------
-    def _build_net_tab(self):
-        frame = self.net_tab.body
-        ttk.Label(frame, text="Change hostname or IP address of running Pis",
-                  font=("Segoe UI", 12, "bold")).pack(anchor="w")
-        ttk.Label(frame, text="Select one Pi, fill in the values and apply. The change is made over SSH "
-                              "(through WSL) and the new value is saved to .env afterwards. Pick a static "
-                              "address that is in the same subnet as the Pi and not used by another device.",
-                  wraplength=900).pack(anchor="w", pady=8)
-
-        self.net_tree = ttk.Treeview(frame, columns=("pi", "ip", "result"), show="headings",
-                                     height=6, selectmode="browse")
-        for col, label, width in [("pi", "Pi", 100), ("ip", "Current IP (.env)", 150), ("result", "Last result", 560)]:
-            self.net_tree.heading(col, text=label)
-            self.net_tree.column(col, width=width, anchor="w")
-        self.net_tree.pack(fill="x", pady=8)
-        self.net_tree.bind("<<TreeviewSelect>>", self._net_selected)
-
-        self.net_hostname = tk.StringVar()
-        self.net_ip = tk.StringVar()
-        self.net_prefix = tk.StringVar(value=str(self.settings.prefix_len))
-        self.net_gateway = tk.StringVar(value=self.settings.gateway)
-        self.net_dns = tk.StringVar(value=self.settings.dns)
-        form = ttk.Frame(frame)
-        form.pack(fill="x", pady=8)
-        for r, (label, var) in enumerate([("New hostname:", self.net_hostname),
-                                          ("Static IP address:", self.net_ip),
-                                          ("Prefix length:", self.net_prefix),
-                                          ("Gateway:", self.net_gateway),
-                                          ("DNS servers:", self.net_dns)]):
-            ttk.Label(form, text=label).grid(row=r, column=0, sticky="w", pady=3)
-            ttk.Entry(form, textvariable=var, width=34).grid(row=r, column=1, sticky="w", padx=8)
-
-        row = ttk.Frame(frame)
-        row.pack(fill="x", pady=8)
-        ttk.Button(row, text="Apply hostname", command=self.net_apply_hostname).pack(side="left")
-        ttk.Button(row, text="Apply static IP", command=self.net_apply_static).pack(side="left", padx=8)
-        ttk.Button(row, text="Back to DHCP", command=self.net_apply_dhcp).pack(side="left")
-        ttk.Label(frame, text="After a static IP change the Pi reconnects on the new address within a few "
-                              "seconds. If the new address is wrong or already in use, the Pi may become "
-                              "unreachable over the network. Try one Pi first.",
-                  foreground="#9a4b00", wraplength=900).pack(anchor="w", pady=(8, 0))
-        self._rebuild_net_tree()
-
-    def _rebuild_net_tree(self):
-        for item in self.net_tree.get_children():
-            self.net_tree.delete(item)
-        for name in self.device_names:
-            self.net_tree.insert("", "end", iid=name, values=(name, self._ip_for(name) or "-", ""))
+    def _net_target(self):
+        name = self.detail.name
+        if not name or name not in self.device_names:
+            messagebox.showinfo("Select a Pi", "Open a Pi from the Devices page first.")
+            return None
+        ip = self._ip_for(name)
+        if not ip:
+            messagebox.showinfo("No IP", "This Pi has no IP address yet. Use Find Pis on the Devices page first.")
+            return None
+        return name, ip
 
     def _net_set(self, name, text):
-        if self.net_tree.exists(name):
-            self.net_tree.set(name, "result", text)
-
-    def _net_selected(self, _event=None):
-        sel = self.net_tree.selection()
-        if sel:
-            self.net_hostname.set(sel[0])
-            self.net_ip.set(self._ip_for(sel[0]))
-
-    def _net_target(self):
-        sel = self.net_tree.selection()
-        if len(sel) != 1:
-            messagebox.showinfo("Select a Pi", "Select exactly one Pi first.")
-            return None
-        ip = self._ip_for(sel[0])
-        if not ip:
-            messagebox.showinfo("No IP", "This Pi has no IP in PI_IPS yet. Use Find IPs on the SSH test tab first.")
-            return None
-        return sel[0], ip
+        if self.detail.name == name:
+            self.detail.result.set(text)
 
     def net_apply_hostname(self):
         target = self._net_target()
@@ -649,7 +469,7 @@ class ProvisionerApp(tk.Tk):
             return
         name, ip = target
         try:
-            new = netconfig.validate_hostname(self.net_hostname.get())
+            new = netconfig.validate_hostname(self.detail.hostname.get())
         except ValueError as exc:
             messagebox.showerror("Invalid hostname", str(exc))
             return
@@ -673,9 +493,10 @@ class ProvisionerApp(tk.Tk):
         if not target:
             return
         name, ip = target
+        d = self.detail
         try:
             new_ip, prefix, gw, dns = netconfig.validate_static(
-                self.net_ip.get(), self.net_prefix.get(), self.net_gateway.get(), self.net_dns.get())
+                d.ip.get(), d.prefix.get(), d.gateway.get(), d.dns.get())
         except ValueError as exc:
             messagebox.showerror("Invalid network settings", str(exc))
             return
@@ -742,14 +563,15 @@ class ProvisionerApp(tk.Tk):
             self.log_message(f"Could not save the change to .env: {exc}")
 
     # ------------------------------------------------------------------
-    # Settings (.env) tab
+    # Settings page
     # ------------------------------------------------------------------
-    def _build_settings_tab(self):
-        frame = self.settings_tab.body
-        ttk.Label(frame, text="Settings stored in the .env file",
-                  font=("Segoe UI", 12, "bold")).pack(anchor="w")
-        ttk.Label(frame, text=f"File: {ENV_PATH}. Changes take effect for the other tabs as soon as you save.",
-                  style="Muted.TLabel", wraplength=900).pack(anchor="w", pady=(2, 10))
+    def _build_settings_page(self):
+        frame = self.pages["settings"].body
+        self.env_note = tk.StringVar(value=f"Stored in {ENV_PATH}")
+        right = page_header(frame, "Settings", subtitle_var=self.env_note)
+        ttk.Button(right, text="Open .env in editor", command=lambda: self.open_file(ENV_PATH)).pack(side="left")
+        ttk.Button(right, text="Reload", command=self._load_env_form).pack(side="left", padx=6)
+        ttk.Button(right, text="Save", command=self.save_env_form, style="Accent.TButton").pack(side="left")
 
         self.env_vars = {}
         info = {}
@@ -765,51 +587,55 @@ class ProvisionerApp(tk.Tk):
             sections.append(("Other", leftovers))
 
         for title, keys in sections:
-            box = ttk.LabelFrame(frame, text=title, padding=10)
-            box.pack(fill="x", pady=(8, 0))
-            box.columnconfigure(1, weight=1)
+            box = card(frame, title.replace(" (Network tab)", ""))
+            box.pack(fill="x", pady=(0, 12))
+            grid = ttk.Frame(box)
+            grid.pack(fill="x")
+            grid.columnconfigure(1, weight=1)
             row = 0
             for key in keys:
                 label, help_text = info[key]
                 var = self.env_vars[key]
-                ttk.Label(box, text=label + ":").grid(row=row, column=0, sticky="nw", pady=(6, 0))
+                ttk.Label(grid, text=label).grid(row=row, column=0, sticky="nw", pady=(8, 0), padx=(0, 12))
                 if key == "PI_IPS":
-                    self.ip_fields = IpFields(box, self.env_vars)
-                    self.ip_fields.frame.grid(row=row, column=1, sticky="w", padx=8, pady=(4, 0))
-                    ttk.Button(box, text="Fill from Find IPs", command=self.fill_ips_from_found).grid(
-                        row=row, column=2, sticky="n", pady=(4, 0))
-                    ttk.Label(box, text="One field per Pi, in order. Leave all empty until the Pis have "
-                                        "booted, then use Find IPs on the SSH test tab.",
-                              style="Muted.TLabel").grid(row=row + 1, column=1, sticky="w", padx=8)
+                    self.ip_fields = IpFields(grid, self.env_vars)
+                    self.ip_fields.frame.grid(row=row, column=1, sticky="w", pady=(6, 0))
+                    ttk.Button(grid, text="Fill from Find Pis", command=self.fill_ips_from_found).grid(
+                        row=row, column=2, sticky="n", pady=(6, 0))
+                    ttk.Label(grid, text="One field per Pi, in order. Leave them empty until the Pis have "
+                                         "booted, then use Find Pis on the Devices page.",
+                              style="Small.TLabel").grid(row=row + 1, column=1, sticky="w")
                     row += 2
                     continue
                 short = key in ENV_SHORT
-                cell = ttk.Frame(box)
-                cell.grid(row=row, column=1, sticky="ew", padx=8, pady=(6, 0))
+                cell = ttk.Frame(grid)
+                cell.grid(row=row, column=1, sticky="ew", pady=(6, 0))
                 entry = ttk.Entry(cell, textvariable=var, width=18 if short else 20)
                 if short:
                     entry.pack(side="left")
-                    ttk.Label(cell, text=help_text, style="Muted.TLabel").pack(side="left", padx=10)
+                    ttk.Label(cell, text=help_text, style="Small.TLabel").pack(side="left", padx=10)
                 else:
                     entry.pack(fill="x")
-                    ttk.Label(box, text=help_text, style="Muted.TLabel").grid(
-                        row=row + 1, column=1, sticky="w", padx=8)
+                    ttk.Label(grid, text=help_text, style="Small.TLabel").grid(row=row + 1, column=1, sticky="w")
                 if key == "IMAGE_PATH":
-                    ttk.Button(box, text="Browse...", command=self._browse_image_env).grid(row=row, column=2, pady=(6, 0))
+                    ttk.Button(grid, text="Browse...", command=self._browse_image_env).grid(
+                        row=row, column=2, pady=(6, 0), padx=(8, 0))
                 elif key == "IMAGER_PATH":
-                    ttk.Button(box, text="Browse...", command=self._browse_imager_env).grid(row=row, column=2, pady=(6, 0))
+                    ttk.Button(grid, text="Browse...", command=self._browse_imager_env).grid(
+                        row=row, column=2, pady=(6, 0), padx=(8, 0))
                 elif key == "SSH_PUBLIC_KEY":
-                    ttk.Button(box, text="Load from WSL", command=self.load_pubkey_from_wsl).grid(row=row, column=2, pady=(6, 0))
+                    ttk.Button(grid, text="Load from WSL", command=self.load_pubkey_from_wsl).grid(
+                        row=row, column=2, pady=(6, 0), padx=(8, 0))
                 row += 1 if short else 2
 
-        buttons = ttk.Frame(frame)
-        buttons.pack(fill="x", pady=(14, 4))
-        ttk.Button(buttons, text="Save", command=self.save_env_form, style="Accent.TButton").pack(side="left")
-        ttk.Button(buttons, text="Reload from file", command=self._load_env_form).pack(side="left", padx=8)
-        ttk.Button(buttons, text="Restore defaults", command=self.restore_env_defaults).pack(side="left")
-        ttk.Button(buttons, text="Open in editor", command=lambda: self.open_file(ENV_PATH)).pack(side="right")
-        self.env_note = tk.StringVar(value="")
-        ttk.Label(frame, textvariable=self.env_note, wraplength=900).pack(anchor="w", pady=(6, 0))
+        conn = card(frame, "Connections")
+        conn.pack(fill="x", pady=(0, 12))
+        ttk.Checkbutton(conn, text="Trust unknown host keys on first connection (stores them for Ansible)",
+                        variable=self.trust_new).pack(anchor="w")
+
+        bottom = ttk.Frame(frame)
+        bottom.pack(fill="x")
+        ttk.Button(bottom, text="Restore defaults", command=self.restore_env_defaults).pack(side="left")
         self._load_env_form()
         self.ip_fields.rebuild()
 
@@ -828,7 +654,7 @@ class ProvisionerApp(tk.Tk):
         finally:
             self._env_loading = False
         self.env_dirty = False
-        self.env_note.set("")
+        self.env_note.set(f"Stored in {ENV_PATH}")
 
     def restore_env_defaults(self):
         if not messagebox.askyesno("Restore defaults",
@@ -864,10 +690,10 @@ class ProvisionerApp(tk.Tk):
 
     def fill_ips_from_found(self):
         if not self.found_ips:
-            self.env_note.set("No addresses found yet. Use Find IPs on the SSH test tab first.")
+            self.env_note.set("No addresses found yet. Use Find Pis on the Devices page first.")
             return
         count = self.ip_fields.fill(self.found_ips)
-        self.env_note.set(f"Filled {count} address(es) from Find IPs. Click Save to keep them.")
+        self.env_note.set(f"Filled {count} address(es) from Find Pis. Click Save to keep them.")
 
     def _browse_image_env(self):
         path = filedialog.askopenfilename(
@@ -882,12 +708,12 @@ class ProvisionerApp(tk.Tk):
         if path:
             self.env_vars["IMAGER_PATH"].set(path)
 
-    def load_pubkey_from_wsl(self):
+    def load_pubkey_from_wsl(self, target=None):
         key_path = self.env_vars["SSH_PRIVATE_KEY_PATH"].get().strip() or "~/.ssh/pi_manager"
         distro = self.env_vars["WSL_DISTRO"].get().strip()
-        self.env_note.set("Reading the public key from WSL...")
+        self.status.set("Reading the public key from WSL...")
         threading.Thread(
-            target=lambda: self.events.put(("pubkey", ssh_test.read_public_key(key_path, distro))),
+            target=lambda: self.events.put(("pubkey", (*ssh_test.read_public_key(key_path, distro), target))),
             daemon=True).start()
 
     def choose_image(self):
@@ -898,28 +724,19 @@ class ProvisionerApp(tk.Tk):
         if path:
             self.image_path.set(path)
 
-    def _rebuild_remote_checks(self):
-        previous = {name: var.get() for name, var in self.remote_checks.items()}
-        for widget in self.remote_grid.winfo_children():
-            widget.destroy()
-        self.remote_checks = {}
-        self.remote_range.clear()
-        for i, name in enumerate(self.device_names):
-            var = tk.BooleanVar(value=previous.get(name, True))
-            self.remote_checks[name] = var
-            check = ttk.Checkbutton(self.remote_grid, text=name, variable=var)
-            check.grid(row=i // 3, column=i % 3, sticky="w", padx=(0, 30), pady=5)
-            self.remote_range.add(check, var)
-
+    # ------------------------------------------------------------------
+    # USB drives (Provision page)
+    # ------------------------------------------------------------------
     def _render_tree(self, keep=()):
         for item in self.tree.get_children():
             self.tree.delete(item)
         for disk in self.disks:
-            safety = f"BLOCKED: {disk['blocked_reason']}" if disk["blocked"] else "Eligible (review carefully)"
+            safety = f"Blocked: {disk['blocked_reason']}" if disk["blocked"] else "Eligible (check carefully)"
             self.tree.insert("", "end", iid=str(disk["number"]),
                              values=(f"PhysicalDrive{disk['number']}",
                                      disk["model"], disk["size_label"],
-                                     disk.get("assigned", ""), safety),
+                                     disk.get("assigned", "") or ("-" if disk["blocked"] else "choose a name"),
+                                     safety),
                              tags=(("bad",) if disk["blocked"] else ("good",)))
         keep = [i for i in keep if self.tree.exists(i)]
         if keep:
@@ -946,6 +763,8 @@ class ProvisionerApp(tk.Tk):
         self._disk_sig = tuple(sorted((disk_key(d), d["number"], d["blocked"]) for d in disks))
         self._render_tree(keep=selected)
         self.status.set(f"Detected {len(self.disks)} USB disk(s)")
+        if self.provision.step == 3:
+            self.provision._show_summary()
 
     def refresh_disks(self):
         try:
@@ -968,147 +787,87 @@ class ProvisionerApp(tk.Tk):
         finally:
             self._scanning = False
 
-    def _env_stamp(self):
-        try:
-            st = ENV_PATH.stat()
-            return (st.st_mtime_ns, st.st_size)
-        except OSError:
-            return None
-
-    def _poll_env(self):
-        stamp = self._env_stamp()
-        if stamp != self._env_stamp_value and not self.flashing:
-            self._env_stamp_value = stamp
-            try:
-                self._apply_settings(load_settings(ENV_PATH))
-            except Exception as exc:
-                self.log_message(f"Could not reload .env: {exc}")
-        self.after(2000, self._poll_env)
-
-    def _apply_settings(self, new):
-        old = self.settings
-        self.settings = new
-        changes = []
-        names = list(new.device_names)
-        if names != self.device_names:
-            self.device_names = names
-            self.assign_combo.configure(values=names)
-            if self.assign_target.get() not in names:
-                self.assign_target.set(names[0])
-            self.assignments = {k: v for k, v in self.assignments.items() if v in names}
-            for d in self.disks:
-                if d.get("assigned") not in names:
-                    d["assigned"] = ""
-            self._render_tree(keep=self.tree.selection())
-            self._rebuild_remote_checks()
-            self.tools.rebuild_targets()
-            self.monitor.rebuild()
-            self.header_text.set(self._header_label())
-            changes.append(f"{len(names)} Pis ({names[0]} to {names[-1]})")
-        for label, var, new_val, old_val in (
-                ("username", self.username, new.username, old.username),
-                ("SSH key", self.ssh_public_key, new.ssh_public_key, old.ssh_public_key),
-                ("image path", self.image_path, new.image_path, old.image_path)):
-            if new_val != old_val:
-                var.set(new_val)
-                changes.append(label)
-        if new.imager_path != old.imager_path:
-            self.imager_path.set(new.imager_path or find_imager() or "")
-            changes.append("Imager path")
-        if new.ips != old.ips:
-            changes.append("PI_IPS")
-        if new.wsl_distro != old.wsl_distro:
-            changes.append("WSL_DISTRO")
-        if names != getattr(self, "_ssh_names", None) or new.ips != old.ips:
-            self._ssh_names = list(names)
-            self._rebuild_ssh_tree()
-            self._rebuild_net_tree()
-        if (new.gateway, new.dns, new.prefix_len) != (old.gateway, old.dns, old.prefix_len):
-            self.net_gateway.set(new.gateway)
-            self.net_dns.set(new.dns)
-            self.net_prefix.set(str(new.prefix_len))
-        if self.env_dirty:
-            self.log_message("(.env changed on disk; your unsaved edits on the Settings tab were kept)")
-        else:
-            self._load_env_form()
-        if changes:
-            self.log_message("Reloaded .env: " + ", ".join(changes))
-        if new.ips and len(new.ips) != new.count:
-            self.log_message(f"WARNING: PI_IPS has {len(new.ips)} address(es) but PI_COUNT is {new.count}.")
-        if new.timezone != old.timezone:
-            self.tools.timezone.set(new.timezone)
-            changes.append("time zone")
+    def assign_disk(self, disk, target):
+        self.assignments = {k: v for k, v in self.assignments.items() if v != target}
+        for d in self.disks:
+            if d.get("assigned") == target:
+                d["assigned"] = ""
+        disk["assigned"] = target
+        self.assignments[disk_key(disk)] = target
+        self._render_tree(keep=self.tree.selection())
 
     def assign_selected(self):
         selected = self.tree.selection()
         if len(selected) != 1:
             messagebox.showinfo("Select one drive", "Select exactly one USB drive first.")
             return
-        disk_id = selected[0]
-        target = self.assign_target.get()
-        if any(d["assigned"] == target and d["number"] != int(disk_id) for d in self.disks):
-            messagebox.showwarning("Already assigned", f"{target} already has a USB drive assigned.")
+        disk = next((d for d in self.disks if str(d["number"]) == selected[0]), None)
+        if disk is None:
             return
-        self.assignments = {k: v for k, v in self.assignments.items() if v != target}
-        for disk in self.disks:
-            if disk["number"] == int(disk_id):
-                disk["assigned"] = target
-                self.assignments[disk_key(disk)] = target
-        self.tree.set(disk_id, "pi", target)
+        if disk["blocked"]:
+            messagebox.showerror("Blocked drive", f"This drive is blocked: {disk['blocked_reason']}")
+            return
+        target = self.assign_target.get()
+        other = next((d for d in self.disks if d.get("assigned") == target and d is not disk), None)
+        if other is not None and not messagebox.askyesno(
+                "Name already used", f"{target} is already given to PhysicalDrive{other['number']}. Move it?"):
+            return
+        self.assign_disk(disk, target)
+
+    def unassign_selected(self):
+        for iid in self.tree.selection():
+            for d in self.disks:
+                if str(d["number"]) == iid and d.get("assigned"):
+                    self.assignments.pop(disk_key(d), None)
+                    d["assigned"] = ""
+        self._render_tree(keep=self.tree.selection())
 
     def _validate_flash_settings(self):
-        image = Path(self.image_path.get())
+        image = Path(self.image_path.get().strip().strip('"'))
         if not image.is_file():
-            raise ValueError("Select an existing Raspberry Pi OS image file first.")
+            raise ValueError("Select an existing Raspberry Pi OS image file first (step 1).")
         if not self.username.get().strip():
-            raise ValueError("Enter a Linux username.")
+            raise ValueError("Enter a Linux username (step 2).")
         key = self.ssh_public_key.get().strip()
-        if not key.startswith(("ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-")):
-            raise ValueError("Paste a valid SSH public key (the contents of your .pub file).")
+        if not key.startswith(ssh_test.KEY_PREFIXES):
+            raise ValueError("Paste a valid SSH public key (step 2).")
         imager = find_imager(self.imager_path.get().strip() or None)
         if not imager:
             raise ValueError("Raspberry Pi Imager was not found. Install it or set its executable path.")
         return image, key, imager
 
-    def _flash(self, disk_list):
+    def start_flash(self, disk_list, confirmed=False):
+        """Start writing the image. The Provision page asks for ERASE before it calls this."""
         try:
+            if self.flashing:
+                raise ValueError("A flash batch is already running.")
+            if not confirmed:
+                raise ValueError("Type ERASE to confirm first.")
             if not is_admin():
                 raise ValueError("Restart this app from a PowerShell opened with "
                                  "'Run as administrator'. Imager cannot write to disks otherwise.")
             image, key, imager = self._validate_flash_settings()
             if not disk_list:
-                raise ValueError("No assigned drives to flash.")
+                raise ValueError("No drives have a Pi name yet.")
             for disk in disk_list:
                 if disk["blocked"]:
-                    raise ValueError(f"Disk {disk['number']} is blocked because Windows marks it as a system/boot disk.")
+                    raise ValueError(f"Disk {disk['number']} is blocked: {disk['blocked_reason']}")
                 if not disk.get("assigned"):
-                    raise ValueError(f"Disk {disk['number']} has no Raspberry Pi assignment.")
-            summary = "\n".join(
-                f"PhysicalDrive{d['number']} -> {d['assigned']} ({d['size_label']})"
-                for d in disk_list
-            )
-            answer = messagebox.askyesno(
-                "ERASE USB DRIVES?",
-                "Raspberry Pi Imager will erase every selected drive.\n\n"
-                + summary + "\n\nContinue?"
-            )
-            if not answer:
-                return
-            phrase = tk.simpledialog.askstring("Final confirmation",
-                "Type ERASE to start writing to the listed USB drives:")
-            if phrase != "ERASE":
-                messagebox.showwarning("Cancelled", "Confirmation did not match. Nothing was flashed.")
-                return
-            username = self.username.get().strip()
-            self.flashing = True
-            threading.Thread(target=self._flash_worker,
-                             args=(disk_list, image, key, username, imager), daemon=True).start()
+                    raise ValueError(f"Disk {disk['number']} has no Pi name.")
         except Exception as exc:
             messagebox.showerror("Cannot start flashing", str(exc))
+            return False
+        username = self.username.get().strip()
+        self.flashing = True
+        job = self.activity.new_job(f"Flash {len(disk_list)} drive(s)", [d["assigned"] for d in disk_list])
+        threading.Thread(target=self._flash_worker,
+                         args=(job.id, disk_list, image, key, username, imager), daemon=True).start()
+        return True
 
-    def _flash_worker(self, disk_list, image, key, username, imager):
-        results = []
-        for disk in disk_list:
+    def _flash_worker(self, jid, disk_list, image, key, username, imager):
+        results = {}
+        lines = []
+        for i, disk in enumerate(disk_list, 1):
             name = disk["assigned"]
             try:
                 ensure_profile(PROFILE_PATH)
@@ -1117,27 +876,26 @@ class ProvisionerApp(tk.Tk):
                                             ssh_public_key=key,
                                             packages=load_lists(PROFILE_PATH)["packages"] or None,
                                             timezone=self.settings.timezone)
-                self.events.put(("status", f"Flashing {name} on PhysicalDrive{disk['number']}..."))
+                text = f"Writing {name} on PhysicalDrive{disk['number']} ({i} of {len(disk_list)})..."
+                self.events.put(("status", text))
+                self.events.put(("flashprog", text))
+                self.events.put(("joblog", (jid, text)))
                 flash_image(imager, image, disk["number"], userdata,
                             log_path=LOG_DIR / f"flash-{name}.log")
-                self.events.put(("log", f"SUCCESS: {name} flashed and verified."))
-                results.append(f"OK: {name}")
+                line = f"SUCCESS: {name} flashed and verified."
+                results[name] = ("ok", "flashed")
             except Exception as exc:
-                self.events.put(("log", f"FAILED: {name}: {exc}"))
-                results.append(f"FAILED: {name}: {exc}")
-        self.events.put(("status", "Flashing batch finished. Check logs for individual results."))
+                line = f"FAILED: {name}: {exc}"
+                results[name] = ("failed", "failed")
+            lines.append(line)
+            self.events.put(("joblog", (jid, line)))
+            self.events.put(("log", line))
+        self.events.put(("status", "Flashing batch finished. Check the Activity page for each drive."))
+        self.events.put(("flashprog", "Finished: " + "; ".join(lines)))
+        self.events.put(("jobdone", (jid, 0 if all(k == "ok" for k, _t in results.values()) else 1, results)))
         self.events.put(("flashdone", None))
         self.events.put(("refresh", None))
-        self.events.put(("popup", "\n".join(results)))
-
-    def flash_selected(self):
-        selected = self.tree.selection()
-        disks = [d for d in self.disks if str(d["number"]) in selected]
-        self._flash(disks)
-
-    def flash_all(self):
-        disks = [d for d in self.disks if d.get("assigned")]
-        self._flash(disks)
+        self.events.put(("popup", "\n".join(lines)))
 
     def eject_selected(self):
         """Safely remove the selected USB drives: flush writes and ask Windows to eject them."""
@@ -1171,25 +929,18 @@ class ProvisionerApp(tk.Tk):
         self.events.put(("refresh", None))
         self.events.put(("info", "\n".join(results)))
 
+    # ------------------------------------------------------------------
+    # Ansible jobs
+    # ------------------------------------------------------------------
     def configure_selected(self):
-        targets = [name for name, var in self.remote_checks.items() if var.get()]
-        if not targets:
-            messagebox.showinfo("No devices selected", "Select at least one device.")
-            return
-        self._run_ansible(targets)
+        names = self._need_selection()
+        if names:
+            self.run_playbook("site.yml", names, {}, "Configure")
 
     def reboot_selected(self):
-        targets = [name for name, var in self.remote_checks.items() if var.get()]
-        if not targets:
-            messagebox.showinfo("No devices selected", "Select at least one device.")
-            return
-        self.run_playbook("reboot.yml", targets, {}, "Reboot")
-
-    def configure_all(self):
-        self._run_ansible(list(self.device_names))
-
-    def _run_ansible(self, targets):
-        self.run_playbook("site.yml", targets, {}, "Run the shared configuration")
+        names = self._need_selection()
+        if names:
+            self.run_playbook("reboot.yml", names, {}, "Reboot")
 
     def run_playbook(self, playbook_name, targets, extra_vars, title):
         """Run one playbook from the remote folder on the given Pis through WSL."""
@@ -1198,7 +949,7 @@ class ProvisionerApp(tk.Tk):
             messagebox.showerror("Missing file", f"remote/{playbook_name} is missing.")
             return False
         if not targets:
-            messagebox.showinfo("No devices selected", "Select at least one device.")
+            messagebox.showinfo("No Pis selected", "Select one or more Pis on the Devices page first.")
             return False
         if self.ansible_running:
             messagebox.showinfo("Busy", "An Ansible run is already in progress. Wait for it to finish.")
@@ -1212,11 +963,14 @@ class ProvisionerApp(tk.Tk):
         if not messagebox.askyesno(title, title + " on:\n\n" + "\n".join(targets) + "\n\nContinue?"):
             return False
         self.ansible_running = True
+        job = self.activity.new_job(title, targets, playbook_name, extra_vars)
+        self.devices.activity_text.set(self.activity.last_summary())
         threading.Thread(target=self._ansible_worker,
-                         args=(playbook_name, targets, extra_vars), daemon=True).start()
+                         args=(job.id, playbook_name, targets, extra_vars), daemon=True).start()
         return True
 
-    def _ansible_worker(self, playbook_name, targets, extra_vars):
+    def _ansible_worker(self, jid, playbook_name, targets, extra_vars):
+        code = None
         try:
             wsl_root = to_wsl_path(str(ROOT))
             profile_wsl = to_wsl_path(str(PROFILE_PATH))
@@ -1232,14 +986,26 @@ class ProvisionerApp(tk.Tk):
             with open(LOG_DIR / "ansible.log", "a", encoding="utf-8") as log:
                 for line in proc.stdout:
                     log.write(line)
+                    self.events.put(("joblog", (jid, line.rstrip())))
                     self.events.put(("log", line.rstrip()))
             code = proc.wait()
             self.events.put(("status", f"{playbook_name} finished with exit code {code}"))
         except Exception as exc:
+            self.events.put(("joblog", (jid, f"Ansible error: {exc}")))
             self.events.put(("log", f"Ansible error: {exc}"))
             self.events.put(("status", "Ansible failed"))
+            code = -1
         finally:
             self.ansible_running = False
+            self.events.put(("jobdone", (jid, code, None)))
+
+    def _job_finished(self, job):
+        if job is None:
+            return
+        for name, (kind, text) in job.results.items():
+            if name in self.device_names:
+                self.update_pi(name, job_problem="" if kind == "ok" else f"{job.title}: {text}")
+        self.devices.activity_text.set(self.activity.last_summary())
 
     def open_file(self, path):
         if path.exists():
@@ -1247,89 +1013,206 @@ class ProvisionerApp(tk.Tk):
         else:
             messagebox.showerror("File not found", str(path))
 
+    # ------------------------------------------------------------------
+    # .env reloading
+    # ------------------------------------------------------------------
+    def _env_stamp(self):
+        try:
+            st = ENV_PATH.stat()
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+
+    def _poll_env(self):
+        stamp = self._env_stamp()
+        if stamp != self._env_stamp_value and not self.flashing:
+            self._env_stamp_value = stamp
+            try:
+                self._apply_settings(load_settings(ENV_PATH))
+            except Exception as exc:
+                self.log_message(f"Could not reload .env: {exc}")
+        self.after(2000, self._poll_env)
+
+    def _apply_settings(self, new):
+        old = self.settings
+        self.settings = new
+        changes = []
+        names = list(new.device_names)
+        if names != self.device_names:
+            self.device_names = names
+            self.assignments = {k: v for k, v in self.assignments.items() if v in names}
+            for d in self.disks:
+                if d.get("assigned") not in names:
+                    d["assigned"] = ""
+            self._render_tree(keep=self.tree.selection())
+            self.provision.names_changed()
+            self._make_selection()
+            self.devices.rebuild()
+            self.tools.rebuild_targets()
+            self.monitor.rebuild()
+            self._notify_selection()
+            self.header_text.set(self._header_label())
+            changes.append(f"{len(names)} Pis ({names[0]} to {names[-1]})")
+        for label, var, new_val, old_val in (
+                ("username", self.username, new.username, old.username),
+                ("SSH key", self.ssh_public_key, new.ssh_public_key, old.ssh_public_key),
+                ("image path", self.image_path, new.image_path, old.image_path)):
+            if new_val != old_val:
+                var.set(new_val)
+                changes.append(label)
+        if new.imager_path != old.imager_path:
+            self.imager_path.set(new.imager_path or find_imager() or "")
+            changes.append("Imager path")
+        if new.ips != old.ips:
+            changes.append("PI_IPS")
+            for name in names:
+                self.pi_info.get(name, {}).pop("reach", None)
+            self.devices.refresh_all()
+        if new.wsl_distro != old.wsl_distro:
+            changes.append("WSL_DISTRO")
+        if (new.gateway, new.dns, new.prefix_len) != (old.gateway, old.dns, old.prefix_len):
+            self.detail.gateway.set(new.gateway)
+            self.detail.dns.set(new.dns)
+            self.detail.prefix.set(str(new.prefix_len))
+        if new.timezone != old.timezone:
+            self.tools.timezone.set(new.timezone)
+            changes.append("time zone")
+        self.detail.refresh()
+        if self.env_dirty:
+            self.log_message("(.env changed on disk; your unsaved edits in Settings were kept)")
+        else:
+            self._load_env_form()
+        if changes:
+            self.log_message("Reloaded .env: " + ", ".join(changes))
+        if new.ips and len(new.ips) != new.count:
+            self.log_message(f"WARNING: PI_IPS has {len(new.ips)} address(es) but PI_COUNT is {new.count}.")
+
+    # ------------------------------------------------------------------
+    # Events from worker threads
+    # ------------------------------------------------------------------
     def _drain_events(self):
         try:
             while True:
                 kind, value = self.events.get_nowait()
-                if kind == "status":
-                    self.status.set(value)
-                elif kind == "log":
-                    self.log_message(value)
-                elif kind == "refresh":
-                    self.refresh_disks()
-                elif kind == "flashdone":
-                    self.flashing = False
-                elif kind == "disks":
-                    sig = tuple(sorted((disk_key(d), d["number"], d["blocked"]) for d in value))
-                    if not self.flashing and sig != self._disk_sig:
-                        self._apply_disks(value, announce=True)
-                    self._last_scan_err = ""
-                elif kind == "ssh":
-                    name, ip, port, login, info = value
-                    if name in self.device_names:
-                        self.ssh_tree.set(name, "port", port)
-                        self.ssh_tree.set(name, "login", login)
-                        self.ssh_tree.set(name, "info", info)
-                        self.ssh_tree.item(name, tags=(("good",) if login == "OK" else ("bad",)))
-                    self.log_message(f"SSH {name} ({ip}): {login if port == 'open' else 'port closed'}"
-                                     + (f" - {info}" if info else ""))
-                    self.status.set("SSH test finished")
-                elif kind == "found":
-                    name, ip = value
-                    if ip:
-                        self.found_ips[name] = ip
-                    else:
-                        self.found_ips.pop(name, None)
-                    if name in self.device_names:
-                        known = self._ip_for(name)
-                        label = ip or "not found"
-                        if ip and known and ip != known:
-                            label += " (differs from .env)"
-                        self.ssh_tree.set(name, "found", label)
-                    self.status.set("Name lookup finished")
-                elif kind == "net":
-                    name, what, ok, msg, new = value
-                    self._net_set(name, ("OK: " if ok else "FAILED: ") + msg)
-                    self.log_message(f"Network {name} ({what}): {msg}")
-                    if ok and new:
-                        self._net_save(name, what, new)
-                    elif ok and what == "dhcp":
-                        self.log_message(f"{name} is on DHCP again. Use Find IPs on the SSH test tab "
-                                         "in a minute, then Save found IPs to .env.")
-                    self.status.set("Network change finished")
-                elif kind == "pubkey":
-                    ok, text = value
-                    if ok:
-                        self.env_vars["SSH_PUBLIC_KEY"].set(text)
-                        self.env_note.set("Public key loaded from WSL. Click Save to keep it.")
-                    else:
-                        self.env_note.set("Could not read the key: " + text +
-                                          "  (create it in WSL with: ssh-keygen -t ed25519 -f ~/.ssh/pi_manager)")
-                elif kind == "metrics":
-                    self.monitor.show_sample(*value)
-                elif kind == "setupcheck":
-                    self.help.show_checks(value)
-                elif kind == "folders":
-                    self.tools.show_folders(*value)
-                elif kind == "scanerr":
-                    if value != self._last_scan_err:
-                        self._last_scan_err = value
-                        self.log_message(f"USB scan failed: {value}")
-                elif kind == "popup":
-                    messagebox.showinfo("Flashing finished", value)
-                elif kind == "info":
-                    messagebox.showinfo("Eject drives", value)
+                try:
+                    self._handle_event(kind, value)
+                except Exception as exc:
+                    self.log_message(f"Event error ({kind}): {type(exc).__name__}: {exc}")
         except queue.Empty:
             pass
-        except Exception as exc:
-            self.log_message(f"Event error: {type(exc).__name__}: {exc}")
         self.after(150, self._drain_events)
 
+    def _handle_event(self, kind, value):
+        if kind == "status":
+            self.status.set(value)
+        elif kind == "log":
+            self.log_message(value)
+        elif kind == "joblog":
+            self.activity.job_line(*value)
+        elif kind == "jobdone":
+            self._job_finished(self.activity.job_done(*value))
+        elif kind == "refresh":
+            self.refresh_disks()
+        elif kind == "flashdone":
+            self.flashing = False
+            self.provision.flash_finished()
+        elif kind == "flashprog":
+            self.provision.set_progress(value)
+        elif kind == "disks":
+            sig = tuple(sorted((disk_key(d), d["number"], d["blocked"]) for d in value))
+            if not self.flashing and sig != self._disk_sig:
+                self._apply_disks(value, announce=True)
+            self._last_scan_err = ""
+        elif kind == "reach":
+            name, ip, ok = value
+            if name in self.device_names and ip == self._ip_for(name):
+                info = self.pi_info.get(name, {})
+                if info.get("reach") is True and not ok:
+                    self.log_message(f"{name} ({ip}) stopped answering on port 22")
+                fields = {"reach": ok, "port": "open" if ok else "closed"}
+                if ok:
+                    fields["seen"] = "last seen " + time.strftime("%H:%M")
+                self.update_pi(name, **fields)
+        elif kind == "ssh":
+            name, ip, port, login, info = value
+            if name in self.device_names:
+                self.update_pi(name, port=port, ssh_login=login, ssh_info=info, reach=port == "open")
+            self.log_message(f"SSH {name} ({ip}): {login if port == 'open' else 'port closed'}"
+                             + (f" - {info}" if info else ""))
+            self.status.set("SSH test finished")
+        elif kind == "retest":
+            self._start_ssh_tests([value])
+        elif kind == "found":
+            name, ip = value
+            if ip:
+                self.found_ips[name] = ip
+            else:
+                self.found_ips.pop(name, None)
+            self._find_pending -= 1
+            if name in self.device_names:
+                self.detail.refresh(name)
+            if self._find_pending <= 0:
+                self._found_finished()
+        elif kind == "net":
+            name, what, ok, msg, new = value
+            self._net_set(name, ("OK: " if ok else "FAILED: ") + msg)
+            self.log_message(f"Network {name} ({what}): {msg}")
+            if ok and new:
+                self._net_save(name, what, new)
+            elif ok and what == "dhcp":
+                self.log_message(f"{name} is on DHCP again. Use Find Pis on the Devices page "
+                                 "in a minute, then Save to .env.")
+            self.status.set("Network change finished")
+        elif kind == "pubkey":
+            ok, text, target = value
+            if ok:
+                (target or self.env_vars["SSH_PUBLIC_KEY"]).set(text)
+                self.status.set("Public key loaded from WSL." + ("" if target else " Click Save to keep it."))
+            else:
+                messagebox.showerror("Could not read the key", text +
+                                     "\n\nCreate it in WSL with: ssh-keygen -t ed25519 -f ~/.ssh/pi_manager")
+        elif kind == "metrics":
+            name, sample, _logged = value
+            self.monitor.show_sample(*value)
+            if name in self.device_names:
+                self._metrics_to_pi(name, sample)
+        elif kind == "setupcheck":
+            self.help.show_checks(value)
+        elif kind == "folders":
+            self.tools.show_folders(*value)
+        elif kind == "scanerr":
+            if value != self._last_scan_err:
+                self._last_scan_err = value
+                self.log_message(f"USB scan failed: {value}")
+        elif kind == "popup":
+            messagebox.showinfo("Flashing finished", value)
+        elif kind == "info":
+            messagebox.showinfo("Eject drives", value)
+
+    def _metrics_to_pi(self, name, sample):
+        from provisioning import metrics
+        if not sample["ok"]:
+            self.update_pi(name, sample_ok=False, sev="bad", sample_note=sample["status"], sample=sample)
+            return
+        temp = sample.get("temp")
+        note = ""
+        sev = metrics.severity(sample)
+        if sev != "good":
+            note = sample.get("power") if sample.get("throttled_value") else f"CPU {temp:.0f} C"
+        self.update_pi(name, sample_ok=True, sev=sev, sample_note=note, sample=sample, reach=True,
+                       temp="-" if temp is None else f"{temp:.0f} C",
+                       ram="-" if sample.get("ram_pct") is None else f"{sample['ram_pct']:.0f}%",
+                       power=short_power(sample) or "-")
+
     def log_message(self, message):
-        self.log_text.configure(state="normal")
-        self.log_text.insert("end", message + "\n")
-        self.log_text.see("end")
-        self.log_text.configure(state="disabled")
+        line = time.strftime("%H:%M:%S ") + message if message and not message.startswith(" ") else message
+        self.log_lines.append(line)
+        if len(self.log_lines) > 5000:
+            del self.log_lines[:1000]
+        self.activity.log_added(line)
+        self.detail.log_added(line)
+        if not self.activity.order:
+            self.devices.activity_text.set(message[:160])
 
 
 def ensure_admin():

@@ -1,4 +1,4 @@
-"""The 'Help and setup' tab: first-use guide plus a live setup check."""
+"""The Setup check page: a live check of the needed tools plus the first-use guide."""
 from __future__ import annotations
 
 import shlex
@@ -10,6 +10,7 @@ from tkinter import ttk
 from provisioning import ssh_test
 from provisioning.flasher import find_imager
 from provisioning.remote import to_wsl_path
+from provisioning.ui import page_header, card
 
 CHECK_NAMES = ["Administrator rights", "Raspberry Pi Imager", "WSL distro", "Ansible in WSL",
                "SSH client in WSL", "SSH key in WSL", "SSH public key in settings",
@@ -21,7 +22,7 @@ GUIDE = [
         ("p", "It writes Raspberry Pi OS to USB drives (one per Pi), and afterwards configures the running "
               "Pis over Ethernet with Ansible. Windows runs the app; Ansible and SSH run inside WSL "
               "(Windows Subsystem for Linux)."),
-        ("p", "Order of work: install the tools, create an SSH key in WSL, fill in the Settings tab, flash "
+        ("p", "Order of work: install the tools, create an SSH key in WSL, fill in Settings, flash "
               "the drives, boot the Pis, test SSH, then configure them."),
     ]),
     ("2. Install the Windows tools", [
@@ -35,7 +36,7 @@ GUIDE = [
         ("p", "Open PowerShell as Administrator and install Ubuntu. Restart Windows if asked, then open "
               "Ubuntu once from the Start menu and create a Linux user name and password."),
         ("c", "wsl --install -d Ubuntu"),
-        ("p", "Check the distro name and put it in the WSL distro field on the Settings tab (leave it "
+        ("p", "Check the distro name and put it in the WSL distro field on Settings (leave it "
               "empty to use the default distro)."),
         ("c", "wsl -l -v"),
         ("p", "Inside Ubuntu, install Ansible and the SSH client:"),
@@ -49,17 +50,17 @@ GUIDE = [
         ("p", "Run this inside Ubuntu. Press Enter for an empty passphrase so Ansible can log in "
               "unattended."),
         ("c", "ssh-keygen -t ed25519 -f ~/.ssh/pi_manager"),
-        ("p", "Then go to the Settings tab and click Load from WSL next to SSH public key. The private "
+        ("p", "Then go to Settings and click Load from WSL next to SSH public key. The private "
               "key never leaves WSL. Never share it or commit it to Git."),
     ]),
-    ("5. Fill in the Settings tab", [
+    ("5. Fill in Settings", [
         ("p", "Set the Linux username, the number of Pis, the SSH key and the image path, then click "
               "Save. The IP addresses can stay empty for now: you fill them in after the first boot "
               "(step 7). Settings are stored in the .env file next to the app."),
     ]),
     ("6. Flash the drives", [
-        ("p", "On the USB flashing tab: select the image, plug in one drive, assign it to a Pi and click "
-              "Flash selected. Check the disk number, model and size before typing ERASE. After "
+        ("p", "On the Provision page: pick the image, check the key, plug in one drive, give it a Pi name and "
+              "go to step 4. Check the disk number, model and size before typing ERASE. After "
               "flashing, use Eject selected and wait for 'Safe to unplug'."),
         ("p", "Test with one spare drive and one Pi before doing all of them."),
     ]),
@@ -67,14 +68,14 @@ GUIDE = [
         ("p", "Put each drive in its Pi, connect Ethernet and power. Give the first boot a few minutes: "
               "cloud-init creates the user and installs packages."),
         ("p", "If the Pis get their address from Windows Internet Connection Sharing (addresses like "
-              "192.168.137.x), open the SSH test tab and click Find IPs, then Save found IPs to .env. "
-              "Otherwise read the addresses from your router and type them on the Settings tab, one "
+              "192.168.137.x), click Find Pis on network on the Devices page, then Save to .env. "
+              "Otherwise read the addresses from your router and type them on Settings, one "
               "field per Pi. A DHCP reservation in the router keeps them stable."),
-        ("p", "Click Test all on the SSH test tab. Every Pi should show SSH login OK. A re-flashed Pi has "
-              "a new host key: use Forget host key first."),
+        ("p", "Select all Pis on the Devices page and click Test SSH. Every Pi should show SSH login OK. A re-flashed Pi has "
+              "a new host key: use Forget host key first (Devices action bar or the Pi's detail page)."),
     ]),
     ("Adding a Pi that already works", [
-        ("p", "You do not have to flash a Pi that already runs. On the SSH test tab click Add existing Pi, enter "
+        ("p", "You do not have to flash a Pi that already runs. On the Devices page click Add existing Pi, enter "
               "its IP address or name (raspberrypi.local works), or click Find Pis on the network if you do not "
               "know it, then enter the user name and the password if the app's key is not on it yet. "
               "The app shows the hostname, model and addresses it found and can add it to the list in .env."),
@@ -84,13 +85,13 @@ GUIDE = [
               "Switch Pi to DHCP then gives it an address from Internet Connection Sharing."),
     ]),
     ("8. Configure and manage", [
-        ("p", "Remote configuration runs the full baseline (system upgrade and packages). Files and "
+        ("p", "Configure on the Devices page runs the full baseline (system upgrade and packages). Files and "
               "packages sends files, lists and deletes folders, and installs or removes packages "
-              "without a full upgrade. Network and hostname changes the hostname or sets a static IP "
-              "on one Pi at a time."),
+              "without a full upgrade. The detail page of a Pi (click Details on its card) changes the "
+              "hostname or sets a static IP."),
     ]),
     ("9. Monitoring", [
-        ("p", "The Monitoring tab reads RAM use, CPU temperature and core voltage from each Pi. Start logging "
+        ("p", "The Monitor page reads RAM use, CPU temperature and core voltage from each Pi. Start logging "
               "writes one CSV file per Pi to logs\\metrics (open it in Excel). The Power status column shows "
               "under-voltage and throttling reported by the Pi itself."),
     ]),
@@ -102,7 +103,7 @@ GUIDE = [
         ("p", "WinError 740 when flashing: the app is not elevated. Start it with run.bat."),
         ("p", "Port 22 not reachable: Pi is off, still booting, has another IP, or SSH is not running."),
         ("p", "Key rejected: the Pi was flashed with a different public key. Flash again with the key "
-              "shown on the Settings tab."),
+              "shown on Settings."),
         ("p", "WSL problem: run the setup check above and compare WSL distro with the output of "
               "wsl -l -v."),
         ("p", "Crash at start: details are in logs\\crash.log."),
@@ -157,7 +158,7 @@ def run_checks(settings, imager_path: str, admin: bool, root: str) -> list:
     has_key = settings.ssh_public_key.startswith(ssh_test.KEY_PREFIXES)
     # Keep the table order stable.
     rows.insert(6, (CHECK_NAMES[6], "OK" if has_key else "PROBLEM",
-                    "" if has_key else "Use Load from WSL on the Settings tab, then Save."))
+                    "" if has_key else "Use Load from WSL on Settings, then Save."))
     order = {n: i for i, n in enumerate(CHECK_NAMES)}
     rows.sort(key=lambda r: order.get(r[0], 99))
     return rows
@@ -170,15 +171,18 @@ class HelpTab:
         self.is_admin = is_admin
         self.root = root
         self.running = False
+        self.summary = tk.StringVar(value="Checks the tools this app needs on Windows and in WSL")
         self._build()
 
     def _build(self):
         f = self.frame
-        ttk.Label(f, text="Help and first-time setup", font=("Segoe UI", 12, "bold")).pack(anchor="w")
-        ttk.Label(f, text="Follow the steps in order. The setup check tells you what is still missing.",
-                  style="Muted.TLabel", wraplength=900).pack(anchor="w", pady=(2, 8))
+        right = page_header(f, "Setup check", subtitle_var=self.summary)
+        self.run_button = ttk.Button(right, text="Run check again", command=self.start_checks,
+                                     style="Accent.TButton")
+        ttk.Button(right, text="Open WSL terminal", command=self.open_wsl).pack(side="left", padx=(0, 6))
+        self.run_button.pack(side="left")
 
-        box = ttk.LabelFrame(f, text="Setup check", padding=8)
+        box = card(f)
         box.pack(fill="x")
         cols = ("check", "result", "detail")
         holder = ttk.Frame(box)
@@ -193,15 +197,12 @@ class HelpTab:
             self.tree.insert("", "end", iid=name, values=(name, "not run", ""))
         row = ttk.Frame(box)
         row.pack(fill="x", pady=(8, 0))
-        self.run_button = ttk.Button(row, text="Run setup check", command=self.start_checks,
-                                     style="Accent.TButton")
-        self.run_button.pack(side="left")
-        ttk.Button(row, text="Open WSL terminal", command=self.open_wsl).pack(side="left", padx=8)
-        ttk.Button(row, text="Go to Settings", command=lambda: self.app.tabs.select(self.app.settings_tab)
-                   ).pack(side="left")
+        ttk.Button(row, text="Go to Settings", style="Link.TButton",
+                   command=lambda: self.app.show_page("settings")).pack(side="left")
+        ttk.Label(f, text="Guide", style="H2.TLabel").pack(anchor="w", pady=(18, 0))
 
         for title, items in GUIDE:
-            sec = ttk.LabelFrame(f, text=title, padding=8)
+            sec = card(f, title)
             sec.pack(fill="x", pady=(10, 0))
             for kind, text in items:
                 if kind == "c":
@@ -234,6 +235,8 @@ class HelpTab:
         for name in CHECK_NAMES:
             self.tree.item(name, values=(name, "checking...", ""), tags=())
         self.app.status.set("Running setup check...")
+        self.summary.set("Checking...")
+        self.app.sidebar.set_setup(0, 0, running=True)
         s = self.app.settings
         imager = self.app.imager_path.get().strip()
         admin = bool(self.is_admin())
@@ -252,6 +255,11 @@ class HelpTab:
                 tag = "good" if status == "OK" else ("bad" if status == "PROBLEM" else "")
                 self.tree.item(name, values=(name, status, detail), tags=(tag,) if tag else ())
         bad = [r for r in rows if r[1] == "PROBLEM"]
+        counted = [r for r in rows if r[1] in ("OK", "PROBLEM", "SKIPPED")]
+        passed = sum(1 for r in counted if r[1] == "OK")
+        self.app.sidebar.set_setup(passed, len(counted))
+        self.summary.set(f"{passed} of {len(counted)} ready" + (" · fix the open items before your first batch"
+                                                              if bad else " · everything looks fine"))
         self.app.status.set("Setup check: everything looks fine" if not bad
                             else f"Setup check: {len(bad)} problem(s) found")
         self.running = False

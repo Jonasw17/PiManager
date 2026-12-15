@@ -1,4 +1,4 @@
-"""The 'Monitoring' tab: RAM, temperature and voltage per Pi, with one CSV log file per Pi."""
+"""The Monitor page: RAM, temperature and voltage per Pi, with one CSV log file per Pi."""
 from __future__ import annotations
 
 import os
@@ -8,6 +8,7 @@ from tkinter import ttk, messagebox
 from pathlib import Path
 
 from provisioning import metrics
+from provisioning.ui import page_header, card
 
 MIN_INTERVAL, MAX_INTERVAL = 10, 3600
 
@@ -19,7 +20,8 @@ class MonitorTab:
         self.log_dir = log_dir
         self.interval = tk.StringVar(value="60")
         self.toggle_text = tk.StringVar(value="Start logging")
-        self.state_text = tk.StringVar(value="Not logging. Read now shows a single reading and does not write a file.")
+        self.state_text = tk.StringVar(value="Not logging. Read now shows one reading and does not write a file.")
+        self._samples = {}
         self._stop = None
         self._last_sev = {}
         self._last_row = {}
@@ -33,16 +35,32 @@ class MonitorTab:
 
     def _build(self):
         f = self.frame
-        ttk.Label(f, text="Monitor RAM, temperature and voltage", font=("Segoe UI", 12, "bold")).pack(anchor="w")
-        ttk.Label(f, text="Each reading is taken over SSH (through WSL). While logging is on, every Pi gets its own "
-                          "CSV file in logs\\metrics\\<hostname>.csv, one row per reading, also when a Pi does not "
-                          "answer. The table always shows the latest reading.",
-                  wraplength=900).pack(anchor="w", pady=8)
+        right = page_header(f, "Monitor", subtitle_var=self.state_text)
+        ttk.Label(right, text="Interval (s)", style="Muted.TLabel").pack(side="left", padx=(0, 4))
+        ttk.Spinbox(right, from_=MIN_INTERVAL, to=MAX_INTERVAL, increment=10, width=6,
+                    textvariable=self.interval).pack(side="left")
+        ttk.Button(right, text="Read all now", command=lambda: self.read_now(False)).pack(side="left", padx=6)
+        ttk.Button(right, textvariable=self.toggle_text, command=self.toggle, style="Accent.TButton"
+                   ).pack(side="left")
+
+        tiles = ttk.Frame(f)
+        tiles.pack(fill="x", pady=(0, 14))
+        self.tiles = {}
+        for i, label in enumerate(("Hottest", "Average temp", "Power problems", "Not reporting")):
+            tiles.columnconfigure(i, weight=1, uniform="t")
+            t = card(tiles, padding=(14, 10))
+            t.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 12, 0))
+            ttk.Label(t, text=label, style="Small.TLabel").pack(anchor="w")
+            value = ttk.Label(t, text="-", style="Big.TLabel")
+            value.pack(anchor="w")
+            sub = ttk.Label(t, text="no readings yet", style="Small.TLabel")
+            sub.pack(anchor="w")
+            self.tiles[label] = (value, sub)
 
         cols = ("pi", "time", "ram", "temp", "volts", "power", "status")
         box = ttk.Frame(f)
         box.pack(fill="both", expand=True, pady=4)
-        self.tree = ttk.Treeview(box, columns=cols, show="headings", height=7, selectmode="extended")
+        self.tree = ttk.Treeview(box, columns=cols, show="headings", height=7, selectmode="browse")
         for col, label, width, stretch in (("pi", "Pi", 70, False), ("time", "Last reading", 140, False),
                                            ("ram", "RAM used", 170, False), ("temp", "Temp", 70, False),
                                            ("volts", "Core volt", 80, False), ("power", "Power status", 220, True),
@@ -55,18 +73,12 @@ class MonitorTab:
         self.tree.pack(side="left", fill="both", expand=True)
 
         row = ttk.Frame(f)
-        row.pack(fill="x", pady=(8, 0))
-        ttk.Button(row, text="Read all now", command=lambda: self.read_now(False)).pack(side="left")
-        ttk.Button(row, text="Read selected", command=lambda: self.read_now(True)).pack(side="left", padx=8)
-        ttk.Label(row, text="Interval (seconds):").pack(side="left", padx=(16, 4))
-        ttk.Spinbox(row, from_=MIN_INTERVAL, to=MAX_INTERVAL, increment=10, width=6,
-                    textvariable=self.interval).pack(side="left")
-        ttk.Button(row, textvariable=self.toggle_text, command=self.toggle, style="Accent.TButton"
-                   ).pack(side="left", padx=8)
+        row.pack(fill="x", pady=(10, 0))
+        ttk.Button(row, text="Read selected Pis", command=lambda: self.read_now(True)).pack(side="left")
         ttk.Button(row, text="Open log folder", command=self.open_folder).pack(side="right")
-        ttk.Button(row, text="Open log of selected Pi", command=self.open_selected_log).pack(side="right", padx=8)
+        ttk.Button(row, text="Open log of the highlighted row", command=self.open_selected_log).pack(
+            side="right", padx=8)
 
-        ttk.Label(f, textvariable=self.state_text, style="Muted.TLabel", wraplength=900).pack(anchor="w", pady=(8, 0))
         ttk.Label(f, text="Core volt is the voltage of the Pi's own processor, normally around 0.8 to 1.0 V. The Pi 4 "
                           "has no sensor for the 5 V power input. The Power status column shows what the Pi itself "
                           "reports: under-voltage (weak power supply or cable), frequency capping and throttling, "
@@ -84,14 +96,17 @@ class MonitorTab:
             self.tree.insert("", "end", iid=name, values=values, tags=(self._last_sev.get(name, ""),))
 
     def _targets(self, selected_only):
-        names = list(self.tree.selection()) if selected_only else list(self.app.device_names)
+        names = self.app.selected_names() if selected_only else list(self.app.device_names)
         return [n for n in names if n in self.app.device_names]
 
     def read_now(self, selected_only):
         names = self._targets(selected_only)
         if not names:
-            messagebox.showinfo("Select a Pi", "Select one or more rows first.")
+            messagebox.showinfo("Select a Pi", "Select one or more Pis on the Devices page first.")
             return
+        self.read_names(names)
+
+    def read_names(self, names):
         for name in names:
             self.tree.set(name, "status", "reading...")
             threading.Thread(target=self._sample, args=(name, False), daemon=True).start()
@@ -154,6 +169,8 @@ class MonitorTab:
         if self.tree.exists(name):
             self.tree.item(name, values=values, tags=(sev,))
         self._last_sev[name] = sev
+        self._samples[name] = sample
+        self._update_tiles()
         # Only write to the activity log when a Pi gets worse, so a long run does not flood it.
         key = sample["status"] + "|" + sample["power"]
         if logged and sev == "bad":
@@ -164,6 +181,24 @@ class MonitorTab:
         else:
             self._logged_bad.pop(name, None)
 
+    def _update_tiles(self):
+        names = [n for n in self.app.device_names if n in self._samples]
+        ok = [(n, self._samples[n]) for n in names if self._samples[n]["ok"]]
+        temps = [(s["temp"], n) for n, s in ok if s["temp"] is not None]
+        t = self.tiles
+        if temps:
+            hot, who = max(temps)
+            t["Hottest"][0].configure(text=f"{hot:.0f} C")
+            t["Hottest"][1].configure(text=who)
+            t["Average temp"][0].configure(text=f"{sum(v for v, _n in temps) / len(temps):.0f} C")
+            t["Average temp"][1].configure(text=f"{len(temps)} Pi(s) reporting")
+        power = [n for n, s in ok if s.get("throttled_value")]
+        t["Power problems"][0].configure(text=f"{len(power)} Pi(s)")
+        t["Power problems"][1].configure(text=", ".join(power) if power else "none reported")
+        quiet = [n for n in names if not self._samples[n]["ok"]]
+        t["Not reporting"][0].configure(text=f"{len(quiet)} Pi(s)")
+        t["Not reporting"][1].configure(text=", ".join(quiet) if quiet else "all answered")
+
     def open_folder(self):
         self.log_dir.mkdir(parents=True, exist_ok=True)
         os.startfile(self.log_dir)
@@ -171,7 +206,7 @@ class MonitorTab:
     def open_selected_log(self):
         sel = self.tree.selection()
         if len(sel) != 1:
-            messagebox.showinfo("Select a Pi", "Select exactly one Pi first.")
+            messagebox.showinfo("Select a Pi", "Click one row in the table first.")
             return
         path = self.log_dir / f"{sel[0]}.csv"
         if path.is_file():

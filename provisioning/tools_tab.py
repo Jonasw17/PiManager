@@ -1,4 +1,4 @@
-"""The 'Files and packages' tab: send files to all Pis and manage installs."""
+"""The Files and packages page: send, fetch and delete files, packages, services and time on the Pis."""
 from __future__ import annotations
 
 import posixpath
@@ -12,7 +12,7 @@ from datetime import datetime
 from provisioning import folders
 from provisioning.profile import load_lists, save_lists, parse_names, ensure_profile
 from provisioning.remote import to_wsl_path
-from provisioning.widgets import RangeSelect
+from provisioning.ui import page_header, card, tree_box, TargetChips
 
 DOWNLOAD_DIR = Path(__file__).resolve().parent.parent / "downloads"
 # Pseudo file systems that tar cannot (or should not) pack.
@@ -24,8 +24,6 @@ class ToolsTab:
         self.app = app
         self.frame = frame
         self.profile_path = profile_path
-        self.target_vars = {}
-        self.target_range = RangeSelect()
         self.source = tk.StringVar()
         self.dest = tk.StringVar(value="~/projects/")
         self.contents_only = tk.BooleanVar(value=False)
@@ -44,177 +42,165 @@ class ToolsTab:
     # ------------------------------------------------------------------
     def _build(self):
         f = self.frame
-        ttk.Label(f, text="Send files and manage installs on the Pis",
-                  font=("Segoe UI", 12, "bold")).pack(anchor="w")
+        page_header(f, "Files and packages", "Send, fetch and manage files, packages and services on the selected Pis")
+        TargetChips(f, self.app).pack(fill="x", pady=(0, 10))
+        book = ttk.Notebook(f)
+        book.pack(fill="both", expand=True)
+        browse = ttk.Frame(book, padding=(0, 14, 0, 0))
+        packages = ttk.Frame(book, padding=(0, 14, 0, 0))
+        system = ttk.Frame(book, padding=(0, 14, 0, 0))
+        book.add(browse, text="Browse")
+        book.add(packages, text="Packages")
+        book.add(system, text="Services and time")
+        self.book = book
+        self._build_browse(browse)
+        self._build_packages(packages)
+        self._build_system(system)
 
-        targets = ttk.LabelFrame(f, text="Target Pis", padding=8)
-        targets.pack(fill="x", pady=(8, 8))
-        self.target_grid = ttk.Frame(targets)
-        self.target_grid.pack(side="left", anchor="w")
-        side = ttk.Frame(targets)
-        side.pack(side="right")
-        ttk.Button(side, text="All", width=6, command=lambda: self._set_all(True)).pack(side="left")
-        ttk.Button(side, text="None", width=6, command=lambda: self._set_all(False)).pack(side="left", padx=4)
-        ttk.Label(side, text="Shift-click: range", style="Muted.TLabel").pack(side="left", padx=(6, 0))
-        self.rebuild_targets()
-
-        send = ttk.LabelFrame(f, text="1. Send a file or folder to the Pis", padding=8)
-        send.pack(fill="x", pady=(0, 8))
-        send.columnconfigure(1, weight=1)
-        ttk.Label(send, text="Source (on this PC):").grid(row=0, column=0, sticky="w")
-        ttk.Entry(send, textvariable=self.source).grid(row=0, column=1, sticky="ew", padx=8)
-        btns = ttk.Frame(send)
-        btns.grid(row=0, column=2)
-        ttk.Button(btns, text="File...", command=self._pick_file).pack(side="left")
-        ttk.Button(btns, text="Folder...", command=self._pick_folder).pack(side="left", padx=(4, 0))
-        ttk.Label(send, text="Destination folder on Pis:").grid(row=1, column=0, sticky="w", pady=(8, 0))
-        ttk.Entry(send, textvariable=self.dest).grid(row=1, column=1, sticky="ew", padx=8, pady=(8, 0))
-        ttk.Button(send, text="Send", command=self.transfer, style="Accent.TButton").grid(row=1, column=2, pady=(8, 0), sticky="ew")
-        ttk.Checkbutton(send, text="For a folder: copy only its contents (not the folder itself)",
-                        variable=self.contents_only).grid(row=2, column=1, sticky="w", padx=8, pady=(6, 0))
-        ttk.Label(send, text="Use ~/ for the home folder of the Pi user. Existing files with the same name are "
-                             "overwritten; other files in the destination are left alone.",
-                  style="Muted.TLabel", wraplength=900).grid(row=3, column=0, columnspan=3, sticky="w", pady=(6, 0))
-
-        dl = ttk.LabelFrame(f, text="2. Download a file or folder from the Pis", padding=8)
-        dl.pack(fill="x", pady=(0, 8))
-        dl.columnconfigure(1, weight=1)
-        ttk.Label(dl, text="Path on the Pis:").grid(row=0, column=0, sticky="w")
-        ttk.Entry(dl, textvariable=self.download_path).grid(row=0, column=1, sticky="ew", padx=8)
-        ttk.Button(dl, text="Download", command=self.download, style="Accent.TButton").grid(
-            row=0, column=2, sticky="ew")
-        ttk.Label(dl, text="Save to (on this PC):").grid(row=1, column=0, sticky="w", pady=(8, 0))
-        ttk.Entry(dl, textvariable=self.download_dest).grid(row=1, column=1, sticky="ew", padx=8, pady=(8, 0))
-        dbtns = ttk.Frame(dl)
-        dbtns.grid(row=1, column=2, pady=(8, 0))
-        ttk.Button(dbtns, text="Folder...", command=self._pick_download_dest).pack(side="left")
-        ttk.Button(dbtns, text="Open", command=self._open_download_dest).pack(side="left", padx=(4, 0))
-        ttk.Label(dl, text="Example: ~/projects/myfolder. Every Pi gets its own folder named after the Pi, "
-                           "for example <save to>/pi-01/myfolder. Existing files with the same name are "
-                           "overwritten. Nothing is changed on the Pis.",
-                  style="Muted.TLabel", wraplength=900).grid(row=2, column=0, columnspan=3, sticky="w", pady=(6, 0))
-
-        rm = ttk.LabelFrame(f, text="3. Remove a file or folder from the Pis", padding=8)
-        rm.pack(fill="x", pady=(0, 8))
-        rm.columnconfigure(1, weight=1)
-        ttk.Label(rm, text="Path on the Pis:").grid(row=0, column=0, sticky="w")
-        ttk.Entry(rm, textvariable=self.remove_path).grid(row=0, column=1, sticky="ew", padx=8)
-        ttk.Button(rm, text="Delete from selected Pis", command=self.remove, style="Danger.TButton").grid(row=0, column=2)
-        ttk.Label(rm, text="Example: ~/projects/myfolder. A folder is deleted with everything inside it. "
-                           "Only paths inside the Pi user's home folder are allowed, and ~/.ssh is protected. "
-                           "Deleted files cannot be recovered.",
-                  style="Warn.TLabel", wraplength=900).grid(row=1, column=0, columnspan=3, sticky="w", pady=(6, 0))
-
-        fl = ttk.LabelFrame(f, text="4. Look at the folder's content on the Pis", padding=8)
-        fl.pack(fill="x", pady=(0, 8))
-        fl.columnconfigure(1, weight=1)
-        ttk.Label(fl, text="Folder on the Pis:").grid(row=0, column=0, sticky="w")
-        ttk.Entry(fl, textvariable=self.folder_path).grid(row=0, column=1, sticky="ew", padx=8)
-        ttk.Button(fl, text="List folders and files", command=self.list_folders, style="Accent.TButton").grid(
-            row=0, column=2)
-        ttk.Checkbutton(fl, text="Show hidden folders and files", variable=self.show_hidden).grid(
-            row=1, column=1, sticky="w", padx=8, pady=(4, 0))
-        folder_box = ttk.Frame(fl)
-        folder_box.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(6, 0))
-        self.folder_tree = ttk.Treeview(folder_box, columns=("pi", "folder", "size"), show="headings",
-                                        height=6, selectmode="browse")
-        for col, label, width, stretch in (("pi", "Pi", 90, False), ("folder", "Folder", 420, True),
-                                           ("size", "Size", 90, False)):
-            self.folder_tree.heading(col, text=label)
-            self.folder_tree.column(col, width=width, minwidth=50, anchor="w", stretch=stretch)
-        bar = ttk.Scrollbar(folder_box, orient="vertical", command=self.folder_tree.yview)
-        self.folder_tree.configure(yscrollcommand=bar.set)
-        bar.pack(side="right", fill="y")
-        self.folder_tree.pack(side="left", fill="both", expand=True)
+    def _build_browse(self, f):
+        fl = card(f, "Look at a folder on the Pis")
+        fl.pack(fill="x", pady=(0, 12))
+        row = ttk.Frame(fl)
+        row.pack(fill="x")
+        ttk.Label(row, text="Folder on the Pis", style="Small.TLabel").pack(side="left")
+        ttk.Entry(row, textvariable=self.folder_path).pack(side="left", fill="x", expand=True, padx=8)
+        ttk.Button(row, text="List folders and files", command=self.list_folders, style="Accent.TButton").pack(
+            side="left")
+        ttk.Checkbutton(fl, text="Show hidden folders and files", variable=self.show_hidden).pack(
+            anchor="w", pady=(6, 0))
+        box, self.folder_tree = tree_box(fl, [("pi", "Pi", 90, False), ("folder", "Name", 420, True),
+                                              ("size", "Size", 90, False)], height=7, selectmode="browse")
+        box.pack(fill="x", pady=(8, 0))
         self.folder_tree.bind("<Double-1>", self._folder_pick)
-        ttk.Label(fl, text="Lists the folders inside the given path on every ticked Pi (default: the home "
-                           "folder) with their size. Double-click a file or folder to copy its path into the "
-                           "download field, a folder also goes into the delete field. "
-                           "Nothing is changed on the Pis.",
-                  style="Muted.TLabel", wraplength=900).grid(row=3, column=0, columnspan=3, sticky="w",
-                                                             pady=(6, 0))
+        ttk.Label(fl, text="Leave the folder empty for the home folder. Double-click a row to copy its path into "
+                           "the download field (a folder also goes into the delete field). Nothing is changed on "
+                           "the Pis.", style="Muted.TLabel", wraplength=900).pack(anchor="w", pady=(6, 0))
 
-        sv = ttk.LabelFrame(f, text="Services on the Pis", padding=8)
-        sv.pack(fill="x", pady=(0, 8))
-        ttk.Button(sv, text="Install and enable pi-health.service",
-                   command=self.enable_pi_health, style="Accent.TButton").pack(side="left")
-        ttk.Label(sv, text="Copies pi_health_logger.py and the unit file to the ticked Pis, then runs "
-                           "daemon-reload and enable --now. Logs go to /home/pi_health_logs.",
-                  style="Muted.TLabel", wraplength=600).pack(side="left", padx=10)
+        cols = ttk.Frame(f)
+        cols.pack(fill="x")
+        cols.columnconfigure(0, weight=1, uniform="c")
+        cols.columnconfigure(1, weight=1, uniform="c")
 
-        pk = ttk.LabelFrame(f, text="5. Installed packages (config/profile.yaml)", padding=8)
-        pk.pack(fill="both", expand=True)
-        pk.columnconfigure(0, weight=1)
-        pk.columnconfigure(1, weight=1)
-        ttk.Label(pk, text="Install on every Pi (one per line):").grid(row=0, column=0, sticky="w")
-        ttk.Label(pk, text="Remove from every Pi (one per line):").grid(row=0, column=1, sticky="w", padx=(8, 0))
-        self.install_text = tk.Text(pk, height=8, width=30, wrap="none")
-        self.install_text.grid(row=1, column=0, sticky="nsew")
-        self.remove_text = tk.Text(pk, height=8, width=30, wrap="none")
-        self.remove_text.grid(row=1, column=1, sticky="nsew", padx=(8, 0))
-        pk.rowconfigure(1, weight=1)
+        send = card(cols, "Send a file or folder")
+        send.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+        ttk.Label(send, text="Source on this PC", style="Small.TLabel").pack(anchor="w")
+        r = ttk.Frame(send)
+        r.pack(fill="x", pady=(2, 8))
+        ttk.Entry(r, textvariable=self.source).pack(side="left", fill="x", expand=True)
+        ttk.Button(r, text="File...", command=self._pick_file).pack(side="left", padx=(6, 0))
+        ttk.Button(r, text="Folder...", command=self._pick_folder).pack(side="left", padx=(4, 0))
+        ttk.Label(send, text="Destination folder on the Pis", style="Small.TLabel").pack(anchor="w")
+        r = ttk.Frame(send)
+        r.pack(fill="x", pady=(2, 4))
+        ttk.Entry(r, textvariable=self.dest).pack(side="left", fill="x", expand=True)
+        ttk.Button(r, text="Send", command=self.transfer, style="Accent.TButton").pack(side="left", padx=(6, 0))
+        ttk.Checkbutton(send, text="For a folder: copy only its contents",
+                        variable=self.contents_only).pack(anchor="w", pady=(4, 0))
+        ttk.Label(send, text="~/ is the home folder of the Pi user. Files with the same name are overwritten.",
+                  style="Muted.TLabel", wraplength=420).pack(anchor="w", pady=(6, 0))
 
-        row = ttk.Frame(pk)
-        row.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0))
-        ttk.Button(row, text="Save lists", command=self.save).pack(side="left")
-        ttk.Button(row, text="Reload", command=self.load_lists).pack(side="left", padx=6)
-        ttk.Button(row, text="Save and apply to selected Pis", command=self.apply, style="Accent.TButton").pack(side="right")
+        dl = card(cols, "Download from the Pis")
+        dl.grid(row=0, column=1, sticky="nsew")
+        ttk.Label(dl, text="Path on the Pis", style="Small.TLabel").pack(anchor="w")
+        r = ttk.Frame(dl)
+        r.pack(fill="x", pady=(2, 8))
+        ttk.Entry(r, textvariable=self.download_path).pack(side="left", fill="x", expand=True)
+        ttk.Button(r, text="Download", command=self.download, style="Accent.TButton").pack(side="left", padx=(6, 0))
+        ttk.Label(dl, text="Save to on this PC", style="Small.TLabel").pack(anchor="w")
+        r = ttk.Frame(dl)
+        r.pack(fill="x", pady=(2, 4))
+        ttk.Entry(r, textvariable=self.download_dest).pack(side="left", fill="x", expand=True)
+        ttk.Button(r, text="Folder...", command=self._pick_download_dest).pack(side="left", padx=(6, 0))
+        ttk.Button(r, text="Open", command=self._open_download_dest).pack(side="left", padx=(4, 0))
+        ttk.Label(dl, text="Every Pi gets its own folder, for example <save to>/pi-01/myfolder. Nothing is "
+                           "changed on the Pis.", style="Muted.TLabel", wraplength=420).pack(anchor="w", pady=(6, 0))
 
-        quick = ttk.Frame(pk)
-        quick.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(8, 0))
-        ttk.Label(quick, text="Quick add:").pack(side="left")
+        rm = card(f, "Delete from the Pis", style="Card.TFrame")
+        rm.pack(fill="x", pady=(12, 0))
+        r = ttk.Frame(rm)
+        r.pack(fill="x")
+        ttk.Label(r, text="Path on the Pis", style="Small.TLabel").pack(side="left")
+        ttk.Entry(r, textvariable=self.remove_path).pack(side="left", fill="x", expand=True, padx=8)
+        ttk.Button(r, text="Delete from selected Pis", command=self.remove, style="Danger.TButton").pack(side="left")
+        ttk.Label(rm, text="A folder is deleted with everything inside it. Only paths inside the Pi user's home "
+                           "folder are allowed and ~/.ssh is protected. Deleted files cannot be recovered.",
+                  style="Warn.TLabel", wraplength=900).pack(anchor="w", pady=(6, 0))
+
+    def _build_packages(self, f):
+        quick = card(f, padding=(14, 10))
+        quick.pack(fill="x", pady=(0, 12))
+        ttk.Label(quick, text="Add a package", font=("Segoe UI", 10, "bold")).pack(side="left")
         ttk.Entry(quick, textvariable=self.quick).pack(side="left", fill="x", expand=True, padx=8)
         ttk.Button(quick, text="Add and install now", command=self.quick_add, style="Accent.TButton").pack(side="left")
-        ttk.Label(pk, text="Applying only installs what is missing and removes what is listed for removal. "
-                           "Nothing already installed is reinstalled and no system upgrade is run. "
-                           "Use the Remote configuration tab for a full baseline run.",
-                  style="Muted.TLabel", wraplength=900).grid(row=4, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
-        tz = ttk.LabelFrame(f, text="6. Time zone and clock", padding=8)
-        tz.pack(fill="x", pady=(8, 0))
-        tz.columnconfigure(1, weight=1)
-        ttk.Label(tz, text="Time zone:").grid(row=0, column=0, sticky="w")
-        ttk.Combobox(tz, textvariable=self.timezone, values=[
+        pk = card(f, "Package lists (config/profile.yaml)")
+        pk.pack(fill="both", expand=True)
+        grid = ttk.Frame(pk)
+        grid.pack(fill="both", expand=True)
+        grid.columnconfigure(0, weight=1)
+        grid.columnconfigure(1, weight=1)
+        ttk.Label(grid, text="Install on every Pi (one per line)", style="Small.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(grid, text="Remove from every Pi (one per line)", style="Small.TLabel").grid(
+            row=0, column=1, sticky="w", padx=(12, 0))
+        self.install_text = tk.Text(grid, height=10, width=30, wrap="none")
+        self.install_text.grid(row=1, column=0, sticky="nsew", pady=(4, 0))
+        self.remove_text = tk.Text(grid, height=10, width=30, wrap="none")
+        self.remove_text.grid(row=1, column=1, sticky="nsew", padx=(12, 0), pady=(4, 0))
+        grid.rowconfigure(1, weight=1)
+        row = ttk.Frame(pk)
+        row.pack(fill="x", pady=(10, 0))
+        ttk.Button(row, text="Save lists", command=self.save).pack(side="left")
+        ttk.Button(row, text="Reload", command=self.load_lists).pack(side="left", padx=6)
+        ttk.Button(row, text="Save and apply to selected Pis", command=self.apply, style="Accent.TButton").pack(
+            side="right")
+        ttk.Label(pk, text="Applying only installs what is missing and removes what is listed for removal. No "
+                           "system upgrade is run; use Configure on the Devices page for a full baseline run.",
+                  style="Muted.TLabel", wraplength=900).pack(anchor="w", pady=(8, 0))
+
+    def _build_system(self, f):
+        cols = ttk.Frame(f)
+        cols.pack(fill="x")
+        cols.columnconfigure(0, weight=1, uniform="s")
+        cols.columnconfigure(1, weight=1, uniform="s")
+        sv = card(cols, "Services")
+        sv.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+        ttk.Label(sv, text="pi-health.service", font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        ttk.Label(sv, text="Logs temperature, voltage and throttling on the Pi itself, so you keep data while this "
+                           "PC is off. Copies pi_health_logger.py and the unit file, then runs daemon-reload and "
+                           "enable --now. Logs go to /home/pi_health_logs.",
+                  style="Muted.TLabel", wraplength=420).pack(anchor="w", pady=(4, 10))
+        ttk.Button(sv, text="Install and enable on selected Pis", command=self.enable_pi_health,
+                   style="Accent.TButton").pack(anchor="w")
+
+        tz = card(cols, "Time zone and clock")
+        tz.grid(row=0, column=1, sticky="nsew")
+        ttk.Label(tz, text="Time zone", style="Small.TLabel").pack(anchor="w")
+        r = ttk.Frame(tz)
+        r.pack(fill="x", pady=(2, 8))
+        ttk.Combobox(r, textvariable=self.timezone, values=[
             "Europe/Brussels", "Europe/Amsterdam", "Europe/Paris", "Europe/Berlin",
-            "Europe/London", "America/New_York", "America/Los_Angeles", "UTC"]
-            ).grid(row=0, column=1, sticky="ew", padx=8)
-        btns = ttk.Frame(tz)
-        btns.grid(row=0, column=2)
-        ttk.Button(btns, text="Set time from this PC", command=self.set_time_from_pc).pack(side="left")
-        ttk.Button(btns, text="Check time", command=self.check_time).pack(side="left", padx=(4, 0))
-        ttk.Button(btns, text="Apply to selected Pis", command=self.apply_timezone,
-                   style="Accent.TButton").pack(side="left", padx=(4, 0))
-        ttk.Label(tz, text="Sets the same time zone on every ticked Pi and turns on network time sync, "
-                           "so all Pis show the same date and time. The Pis need internet access for "
-                           "NTP. Use the IANA name, for example Europe/Brussels.",
-                  style="Muted.TLabel", wraplength=900).grid(row=1, column=0, columnspan=3,
-                                                              sticky="w", pady=(6, 0))
+            "Europe/London", "America/New_York", "America/Los_Angeles", "UTC"]).pack(
+            side="left", fill="x", expand=True)
+        ttk.Button(r, text="Apply", command=self.apply_timezone, style="Accent.TButton").pack(side="left", padx=(6, 0))
+        r = ttk.Frame(tz)
+        r.pack(fill="x")
+        ttk.Button(r, text="Set time from this PC", command=self.set_time_from_pc).pack(side="left")
+        ttk.Button(r, text="Check time", command=self.check_time).pack(side="left", padx=6)
+        ttk.Label(tz, text="Applying a time zone also turns on network time sync (needs internet). Without "
+                           "internet, use Set time from this PC. Check time writes each Pi's clock to the "
+                           "Activity page.", style="Muted.TLabel", wraplength=420).pack(anchor="w", pady=(8, 0))
 
     # ------------------------------------------------------------------
     def rebuild_targets(self):
-        previous = {n: v.get() for n, v in self.target_vars.items()}
-        for widget in self.target_grid.winfo_children():
-            widget.destroy()
-        self.target_vars = {}
-        self.target_range.clear()
-        for i, name in enumerate(self.app.device_names):
-            var = tk.BooleanVar(value=previous.get(name, True))
-            self.target_vars[name] = var
-            check = ttk.Checkbutton(self.target_grid, text=name, variable=var)
-            check.grid(row=i // 6, column=i % 6, sticky="w", padx=(0, 20), pady=2)
-            self.target_range.add(check, var)
-
-    def _set_all(self, value):
-        for var in self.target_vars.values():
-            var.set(value)
+        """The Pi list changed. Targets come from the shared selection, so nothing to rebuild."""
 
     def targets(self):
-        return [n for n in self.app.device_names if self.target_vars.get(n) and self.target_vars[n].get()]
+        return self.app.selected_names()
 
     def _need_targets(self):
         names = self.targets()
         if not names:
-            messagebox.showinfo("No Pis selected", "Tick at least one Pi above.")
+            messagebox.showinfo("No Pis selected", "Select one or more Pis on the Devices page first.")
         return names
 
     # ------------------------------------------------------------------
