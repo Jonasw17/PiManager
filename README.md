@@ -11,7 +11,8 @@ It can:
 - send, download and delete files, list folders and files, and manage packages on all Pis,
 - install a health logger service (pi-health.service) on the Pis,
 - change hostname or IP address of a running Pi,
-- monitor RAM, CPU temperature, core voltage and power status, with CSV logging.
+- monitor RAM, CPU temperature, core voltage and power status, with CSV logging,
+- flash ESP32 boards that are connected to the Pis over USB (esptool runs on the Pis).
 
 ## Important scope and safety notes
 
@@ -44,7 +45,8 @@ config/
   wslconfig_declined.txt  Only exists after you chose "never ask again" for WSL mirrored networking
   devices.yaml        Not read by the current code
 provisioning/         The Python modules (see the sections below)
-remote/               Ansible playbooks: site.yml, packages.yml, transfer.yml, download.yml, remove.yml, pi_health.yml
+remote/               Ansible playbooks: site.yml, packages.yml, transfer.yml, download.yml, remove.yml, pi_health.yml,
+                      esp_list.yml, esp_flash.yml
 remote/files/         Files that playbooks copy to the Pis (pi_health_logger.py)
 downloads/            Created by the app: files downloaded from the Pis, one folder per Pi
 generated/            Created by the app: inventory.ini and the per-Pi cloud-init files
@@ -63,11 +65,14 @@ Modules in `provisioning/`:
 | `flasher.py`, `cloudinit.py` | Runs Raspberry Pi Imager and writes the cloud-init user-data |
 | `ssh_test.py` | Port check, SSH login test, host keys, terminal windows |
 | `remote.py` | Builds the `ansible-playbook` command and converts paths for WSL |
-| `tools_tab.py`, `folders.py`, `profile.py` | Files and packages tab, folder listing, package lists |
+| `tools_tab.py`, `folders.py`, `profile.py` | Files and packages page, folder listing, package lists |
 | `netconfig.py` | Hostname and static IP / DHCP changes |
 | `adopt.py`, `adopt_dialog.py`, `netscan.py`, `winssh.py` | Adding running Pis, network scan, diagnosis |
 | `metrics.py`, `monitor_tab.py` | Monitoring and CSV logging |
-| `ip_fields.py`, `help_tab.py`, `wslconfig.py`, `widgets.py`, `theme.py` | Settings fields, help tab, WSL setting, layout, themes |
+| `esp_tab.py` | ESP32 boards page (flashing the ESP32 boards on the Pis) |
+| `ui.py`, `devices_page.py`, `detail_page.py` | Sidebar and shared widgets, Devices page, Pi detail page |
+| `provision_page.py`, `activity_page.py` | Provision wizard, Activity page with the job history |
+| `ip_fields.py`, `help_tab.py`, `wslconfig.py`, `widgets.py`, `theme.py` | Settings fields, Setup check page, WSL setting, layout, light and dark theme |
 
 ## 1. Install prerequisites
 
@@ -82,7 +87,7 @@ Modules in `provisioning/`:
 6. Optional: the Windows OpenSSH Client (Settings > Apps > Optional features). It is needed only for Pis that
    have no IPv4 address (see section 11).
 
-The **Help and setup** tab contains the same steps with copy buttons, and a **Run setup check** button that
+The **Setup check** page contains the same steps with copy buttons, and a **Run check again** button that
 tests all of this for you.
 
 ## 2. Prepare SSH keys
@@ -94,7 +99,7 @@ ssh-keygen -t ed25519 -f ~/.ssh/pi_manager
 cat ~/.ssh/pi_manager.pub
 ```
 
-Use an empty passphrase so Ansible can log in unattended. In the app, open the **Settings (.env)** tab and click
+Use an empty passphrase so Ansible can log in unattended. In the app, open the **Settings** page and click
 **Load from WSL** next to SSH public key (or paste the **public** line yourself), then click Save.
 Keep `~/.ssh/pi_manager` private. Do not share it or commit it to Git.
 
@@ -112,22 +117,42 @@ No third-party Python packages are required. The app asks for Administrator righ
 Raspberry Pi Imager cannot write to physical disks otherwise. If you decline, the status bar warns that
 flashing will fail (WinError 740); everything except flashing and the temporary PC address still works.
 
-On the first start the app creates a default `.env` and opens the Help and setup tab. Settings can be edited on
-the Settings tab or by hand in `.env`. The app notices changes to `.env` on disk within a couple of seconds and
+On the first start the app creates a default `.env` and opens the Setup check page. Settings can be edited on
+the Settings page or by hand in `.env`. The app notices changes to `.env` on disk within a couple of seconds and
 reloads them. Real environment variables take precedence over the file.
 
-If Windows cannot find `rpi-imager.exe`, set **Imager executable** on the Settings tab (IMAGER_PATH) or add the
+If Windows cannot find `rpi-imager.exe`, set **Imager executable** on the Settings page (IMAGER_PATH) or add the
 folder to PATH.
+
+## How the app is laid out
+
+The window has a sidebar on the left with these pages:
+
+| Page | What you do there |
+| --- | --- |
+| **Devices** | See every Pi as a card (online, offline, warning, not checked) with CPU temperature, RAM and power. Tick the Pis you want to work on: that selection is used by every other page. The dark bar at the bottom runs Configure, Test SSH, Open terminal, Send file, Reboot and Forget host key on the selected Pis. **Find Pis on network**, **Add existing Pi** and **Provision new Pis** are at the top. |
+| **Pi detail** | Click **Details** on a card. Shows one Pi: its connection, a history of what the app did with it, and the form to change its hostname or IP address. |
+| **Provision** | A wizard in four steps: image, access (user and SSH key), drives (give every USB drive a Pi name) and flash (type `ERASE` to confirm). |
+| **Files and packages** | Sub-tabs for browsing, sending, downloading and deleting files, the package lists, and services and time. |
+| **ESP32 boards** | Flash ESP32 boards that are plugged into the selected Pis. |
+| **Monitor** | Temperature, RAM, voltage and power status per Pi, with summary tiles and CSV logging. |
+| **Activity** | Every job you ran (configure, flash, files, ...) with the result per Pi. **Retry failed Pis** runs the same job again on only the Pis that failed. |
+| **Settings** | The values from `.env`. |
+| **Setup check** | Opened from the card at the bottom of the sidebar. Shows what is installed and what is missing. |
+
+The app checks port 22 on every Pi every 30 seconds, so the cards show by themselves when a Pi goes offline.
+**Shift-click** a card's checkbox to select every Pi between it and the one you clicked before. The theme
+button at the bottom of the sidebar switches between light and dark.
 
 ## 4. Flashing workflow
 
 1. Download a current **Raspberry Pi OS Lite (64-bit)** image for Raspberry Pi 4.
 2. Connect one test USB drive.
-3. Start the app, open **USB flashing** and select the image file.
-4. Check the Linux username and the SSH public key (both come from the Settings tab).
-5. The drive list refreshes automatically when you plug a drive in. Assign the drive to `pi-01`.
-6. Select the drive and choose **Flash selected** (or **Flash all assigned** for several drives).
-7. Review the physical disk number/model/capacity, confirm, and type `ERASE`.
+3. Start the app, open **Provision** and select the image file (step 1).
+4. Check the Linux username and the SSH public key (step 2; both come from the Settings page).
+5. The drive list in step 3 refreshes automatically when you plug a drive in. Give the drive the Pi name
+   `pi-01` (or click **Auto-assign free names**).
+6. In step 4, review the physical disk number, model and capacity, type `ERASE` and click **Flash**.
 8. Boot the Pi with Ethernet connected. Give the first boot a few minutes.
 9. Repeat for the other drives.
 
@@ -139,32 +164,31 @@ are written.
 
 If your chosen image does not apply the supplied cloud-init user-data, stop and use Raspberry Pi Imager's GUI
 customisation for the initial account/SSH setup, then use the app's Ansible workflow. Do not assume first-boot
-configuration succeeded until SSH access is verified (SSH test tab).
+configuration succeeded until SSH access is verified (Test SSH on the Devices page).
 
-**Eject:** after flashing, select the drives and click **Eject selected**. The app flushes cached writes and asks
+**Eject:** after flashing, select the drives in step 3 and click **Eject selected**. The app flushes cached writes and asks
 Windows to eject each drive, the same request as the tray icon. When it says "Safe to unplug" the drive can be
 removed. If something still uses the drive, the message names the program. Windows system/boot disks are refused.
 
-Each flash writes its Imager output to `logs/flash-<name>.log`.
+Each flash writes its Imager output to `logs/flash-<name>.log`. The batch also shows up on the Activity page.
 
 ## 5. Ethernet and remote configuration
 
 For reliable management, create DHCP reservations in your router for the Pis. This keeps addresses stable
 without hardcoding static addresses on the Pis. Alternatively, use Windows Internet Connection Sharing on the
-Ethernet adapter (addresses like 192.168.137.x) and the **Find IPs** button.
+Ethernet adapter (addresses like 192.168.137.x) and the **Find Pis on network** button.
 
-Put the addresses in `PI_IPS` (Settings tab: one field per Pi, in order). The Ansible inventory is **generated
+Put the addresses in `PI_IPS` (Settings page: one field per Pi, in order). The Ansible inventory is **generated
 from `.env`** into `generated/inventory.ini` every time you run a playbook from the app, so there is no
 `remote/inventory.ini` to edit.
 
-The **Remote configuration** tab runs `remote/site.yml` through WSL on the ticked Pis (**Configure selected**
-or **Configure all**): apt update, a full `dist` upgrade, the package lists from `config/profile.yaml`, and the
-`~/projects` folder. **All** and **None** tick or untick every Pi. Shift-click a Pi to tick or untick every
-Pi between it and the Pi clicked before (this also works under Target Pis on the Files and packages tab).
-**Reboot selected** restarts the ticked Pis (`remote/reboot.yml`) and waits until each
-one answers over SSH again (up to 10 minutes); the Activity log shows how long each Pi took. Every playbook
-run from the app asks for a confirmation first. Ansible output is shown in
-the Activity log and appended to `logs/ansible.log`. Only one Ansible run can be active at a time. The project
+**Configure** in the bar on the Devices page runs `remote/site.yml` through WSL on the selected Pis: apt
+update, a full `dist` upgrade, the package lists from `config/profile.yaml`, and the `~/projects` folder.
+**Select all** and **Select none** select or clear every Pi. Shift-click a Pi to select or clear every Pi
+between it and the Pi clicked before. **Reboot** restarts the selected Pis (`remote/reboot.yml`) and waits until each
+one answers over SSH again (up to 10 minutes); the Activity page shows how long each Pi took. Every playbook
+run from the app asks for a confirmation first. Ansible output is shown on
+the Activity page (one job per run, with the result per Pi) and appended to `logs/ansible.log`. Only one Ansible run can be active at a time. The project
 folder must be on a local drive, because WSL reaches it under `/mnt/<drive>/...` (network UNC paths are not
 supported).
 
@@ -182,50 +206,54 @@ ansible all -i ../generated/inventory.ini -m ping
 ansible-playbook -i ../generated/inventory.ini site.yml -e @../config/profile.yaml --forks 6
 ```
 
-## 6. SSH test tab
+## 6. Testing SSH and finding the Pis
 
-- **Test all / Test selected** checks port 22 from Windows, then logs in through WSL with the same key and
+These actions are on the Devices page.
+
+- **Test SSH** checks port 22 from Windows, then logs in through WSL with the same key and
   options Ansible uses, and reports hostname, cloud-init status and whether the Pi has internet.
-- **Find IPs** looks up `<name>.mshome.net`, the names Windows Internet Connection Sharing registers.
-  **Save found IPs to .env** stores them in `PI_IPS` (it asks for the missing ones if some were not found).
-  On the Settings tab, **Fill from Find IPs** copies the same results into the IP fields.
-- **Open terminal (selected)** opens a new console window with an interactive SSH session (through WSL) to
+- **Find Pis on network** looks up `<name>.mshome.net`, the names Windows Internet Connection Sharing registers.
+  A banner shows what was found; **Save to .env** stores them in `PI_IPS` (it asks for the missing ones if some were not found).
+  On the Settings page, **Fill from Find Pis** copies the same results into the IP fields.
+- **Open terminal** opens a new console window with an interactive SSH session (through WSL) to
   every selected Pi. The app asks first when more than 4 are selected. If ssh exits with an error, the window
   waits for Enter so you can read the message.
-- **Forget host key (selected)** is needed after a Pi was re-flashed, because it gets a new host key.
-- **Trust unknown host keys on first connection** stores new host keys for Ansible.
+- **Forget host key** is needed after a Pi was re-flashed, because it gets a new host key. When a test finds a
+  changed key, the Pi detail page offers **Forget host key and test again**.
+- **Trust unknown host keys on first connection** (Settings page) stores new host keys for Ansible.
 - When this PC has an address in the same /24 as a Pi, the app passes `-o BindAddress=...` to ssh so the right
   adapter address is used (useful with several addresses on one adapter or with mirrored WSL networking).
 
-## 7. Files and packages tab
+## 7. Files and packages page
 
-The tab has these sections, from top to bottom. All of them act on the Pis ticked under **Target Pis**.
+The page has three sub-tabs: **Browse** (sections 1 to 4 below), **Packages** and **Services and time**. All of
+them act on the Pis selected on the Devices page; the **Targets** line at the top shows which ones.
 
-- **1. Send a file or folder** to every ticked Pi (default destination `~/projects/`). Uses Ansible `copy`
+- **1. Send a file or folder** to every selected Pi (default destination `~/projects/`). Uses Ansible `copy`
   through WSL, so no extra tools are needed. Existing files with the same name are overwritten. For a folder,
   tick the option to copy only its contents instead of the folder itself.
-- **2. Download a file or folder** from every ticked Pi to this PC. Every Pi gets its own folder named after
+- **2. Download a file or folder** from every selected Pi to this PC. Every Pi gets its own folder named after
   the Pi, so `~/projects/myfolder` from pi-01 and pi-02 ends up in `<save to>\pi-01\myfolder` and
   `<save to>\pi-02\myfolder`. The default save folder is `downloads\` in the app folder (choose another with
   **Folder...**, **Open** shows it in Explorer). The path is packed with `tar` on the Pi (in `/var/tmp`), copied
   with Ansible `fetch` and unpacked on this PC, so file dates are kept; the archives are removed afterwards.
   Existing local files with the same name are overwritten. Nothing is changed on the Pis. The whole file system
   and `/proc`, `/sys`, `/dev` and `/run` are refused. Uses `remote/download.yml`.
-- **3. Remove a file or folder** from every ticked Pi. Limited to the Pi user's home folder, `~/.ssh` is
+- **3. Remove a file or folder** from every selected Pi. Limited to the Pi user's home folder, `~/.ssh` is
   protected, and you must type DELETE to confirm. Uses `remote/remove.yml`.
 - **4. Look at the folder's content** (button **List folders and files**) lists what is inside a path on every
-  ticked Pi (default `~/`). Folders come first (shown with a trailing `/`), then files, each with its size.
+  selected Pi (default `~/`). Folders come first (shown with a trailing `/`), then files, each with its size.
   Tick **Show hidden folders and files** to include names that start with a dot. It is read only and nothing
   is changed on the Pis. The result of each Pi appears as soon as that Pi answers. Double-click a file or
   folder to copy its path into the download field; a folder also goes into the delete field. A folder is
   sized with a 2 second limit, so a very large folder can show a blank size. A debug trace is written to `logs/folders-debug.log`.
 - **Services on the Pis** installs the health logger, see section 7a.
 - **5. Installed packages** are the package lists in `config/profile.yaml` (`packages` and
-  `remove_packages`). Edit them on the tab, or use **Quick add** to add one or more packages and install them
+  `remove_packages`). Edit them on the Packages sub-tab, or use **Quick add** to add one or more packages and install them
   at once.
 - Applying the lists only installs what is missing and removes what is listed for removal. Nothing that is
-  already installed is reinstalled and no system upgrade is run (that stays in the full baseline run on the
-  Remote configuration tab).
+  already installed is reinstalled and no system upgrade is run (that stays in the full baseline run with
+  Configure on the Devices page).
 - The `git_repositories` and `services` keys in `profile.yaml` are placeholders: nothing reads them yet.
 - Files: `provisioning/profile.py`, `provisioning/remote.py`, `provisioning/tools_tab.py`,
   `provisioning/folders.py`, `remote/packages.yml`, `remote/transfer.yml`, `remote/download.yml`, `remote/remove.yml`,
@@ -234,7 +262,7 @@ The tab has these sections, from top to bottom. All of them act on the Pis ticke
 
 ### 7a. Pi health logger (pi-health.service)
 
-**Install and enable pi-health.service** runs `remote/pi_health.yml` on the ticked Pis. The playbook:
+**Install and enable pi-health.service** runs `remote/pi_health.yml` on the selected Pis. The playbook:
 
 1. copies `remote/files/pi_health_logger.py` to `~/pi_health_logger.py` on the Pi,
 2. creates `~/pi_health_logs/`,
@@ -261,7 +289,7 @@ What the logger does (standard library only, no extra packages):
   which normally allows this. If no kernel lines appear in `events.log`, check that the user can run
   `journalctl -k`.
 
-Look at the logs from the SSH test tab (Open terminal) with, for example:
+Look at the logs with Open terminal on the Devices page with, for example:
 
 ```bash
 tail -f ~/pi_health_logs/events.log
@@ -278,28 +306,29 @@ your choice is remembered in `config/ui.json`. Colours and styles live in `provi
 Double-click `run.bat`. It asks for Administrator rights (UAC) and opens only the app window, no console.
 It uses `.venv\Scripts\pythonw.exe` when a virtual environment exists, otherwise `pyw`.
 If something fails at start, an error dialog appears and the details go to `logs/crash.log`.
-The window resizes freely: tabs scroll when it is small, the lists grow when it is large, and the divider
-above the activity log can be dragged.
+The window resizes freely: pages scroll when it is small, the Pi cards reflow to the width of the window, and
+the lists grow when it is large.
 
-## 10. Settings tab and Help tab
+## 10. Settings page and Setup check
 
-- The Settings tab is grouped into sections: Account and SSH, Raspberry Pis, Static IP defaults and
+- The Settings page is grouped into sections: Account and SSH, Raspberry Pis, Static IP defaults and
   Image and tools. Each Pi has its own IP field, labelled with its hostname, and each field shows ok, invalid
   or duplicate. The values are still saved as one comma separated `PI_IPS` line in `.env`. Saving is blocked
-  when only some of the Pis have an address. **Fill from Find IPs** copies the addresses found on the SSH
-  test tab.
+  when only some of the Pis have an address. **Fill from Find Pis** copies the addresses found with
+  Find Pis on network.
 - Other keys: `PI_HOSTNAMES` (optional explicit names, used only when the number of names equals `PI_COUNT`,
   otherwise `<prefix>-01 ...` is used), and `PI_GATEWAY`, `PI_DNS`, `PI_PREFIX_LEN` (defaults for the static
   IP form, see section 12). **Restore defaults** only fills the form; nothing is written until you click Save.
-- The **Help and setup** tab is the first-use guide (WSL, Ansible, SSH key, flashing, finding the Pis) with
-  copy buttons for the commands. **Run setup check** tests administrator rights, Imager, WSL, Ansible,
+- The **Setup check** page is the first-use guide (WSL, Ansible, SSH key, flashing, finding the Pis) with
+  copy buttons for the commands. **Run check again** tests administrator rights, Imager, WSL, Ansible,
   the SSH client and key, the public key in the settings, whether WSL can see the project folder, and
-  (optionally) sshpass. The tab opens by itself the first time the app creates a `.env`.
+  (optionally) sshpass. The check runs at every start and its result is shown in the card at the bottom of
+  the sidebar. The page opens by itself the first time the app creates a `.env`.
 - Files: `provisioning/config.py`, `provisioning/ip_fields.py`, `provisioning/help_tab.py`.
 
 ## 11. Adding a running Pi
 
-- **Add existing Pi...** (SSH test tab) connects to Pis that already work, shows their hostname, model and
+- **Add existing Pi** (Devices page) connects to Pis that already work, shows their hostname, model and
   addresses and can add them to `PI_COUNT`, `PI_HOSTNAMES` and `PI_IPS`. You can select several devices
   (Ctrl or Shift click, Ctrl+A) and connect to them in parallel (up to 4 at a time) with the same user name and
   password. Results stay while the dialog is open.
@@ -325,9 +354,9 @@ above the activity log can be dragged.
 - Files: `provisioning/adopt.py`, `provisioning/adopt_dialog.py`, `provisioning/netscan.py`,
   `provisioning/winssh.py`. A debug trace of the connect steps is written to `logs/connect-debug.log`.
 
-## 12. Network and hostname tab
+## 12. Hostname and IP address (Pi detail page)
 
-Changes the hostname or IP settings of one running Pi at a time, over SSH through WSL (needs passwordless sudo
+Open a Pi with **Details** on its card. The **Name and address** card changes the hostname or IP settings of one running Pi at a time, over SSH through WSL (needs passwordless sudo
 and NetworkManager, which current Raspberry Pi OS uses).
 
 - **Apply hostname** renames the Pi, updates `/etc/hosts` and tells cloud-init to keep the name. The new name is
@@ -335,8 +364,8 @@ and NetworkManager, which current Raspberry Pi OS uses).
 - **Apply static IP** sets a fixed address, prefix length, gateway and DNS on the wired connection. The new
   connection is activated a few seconds later so the SSH session can finish. The app then waits up to 60
   seconds for the new address, tests the login and saves the address to `PI_IPS`. Gateway, DNS and prefix
-  defaults come from the Settings tab.
-- **Back to DHCP** switches the wired connection back to automatic. Use Find IPs afterwards and save the new
+  defaults come from the Settings page.
+- **Switch back to DHCP** switches the wired connection back to automatic. Use Find Pis on network afterwards and save the new
   address.
 - Pis added only for this session are not saved to `.env`.
 - Try one Pi first. A wrong or duplicate address can make the Pi unreachable over the network.
@@ -354,17 +383,18 @@ WSL distro on this PC. File: `provisioning/wslconfig.py`.
 
 ## 14. Monitoring
 
-- The **Monitoring** tab shows RAM, CPU temperature, core voltage and the Pi's own power status
-  (under-voltage, throttling) per Pi. **Read all now** and **Read selected** take a single reading and do not
+- The **Monitor** page shows RAM, CPU temperature, core voltage and the Pi's own power status
+  (under-voltage, throttling) per Pi. Tiles at the top show the hottest Pi, the average temperature, power problems and Pis that do
+  not report. **Read all now** and **Read selected Pis** take a single reading and do not
   write a file.
 - **Start logging** reads every Pi at the chosen interval (10 to 3600 seconds) and writes one CSV per Pi to
   `logs/metrics/<hostname>.csv` on this PC, one row per reading, also when a Pi does not answer. Files over
   5 MB are rolled to `<hostname>.old.csv`.
 - Temperatures from 70 C are shown in orange and from 80 C in red. Only worsening problems are written to the
-  Activity log, so a long run does not flood it.
+  Activity page, so a long run does not flood it.
 - The Pi 4 has no sensor for the 5 V input, so the core voltage and the under-voltage flag are the available
   power indicators.
-- This is separate from the health logger in section 7a: the Monitoring tab logs on this PC over SSH, the
+- This is separate from the health logger in section 7a: the Monitor page logs on this PC over SSH, the
   health logger runs on each Pi and keeps logging when the PC or the network is gone.
 - Files: `provisioning/metrics.py`, `provisioning/monitor_tab.py`.
 
@@ -377,12 +407,12 @@ WSL distro on this PC. File: `provisioning/wslconfig.py`.
   windows using the drive, and retry.
 - **WSL cannot find Ansible:** open Ubuntu (wsl -d Ubuntu) and install it with `sudo apt install ansible`. Check the
   **WSL distro** setting against `wsl -l -v`.
-- **Run setup check** on the Help tab shows what is missing.
+- **Run check again** on the Setup check page shows what is missing.
 - **SSH fails:** confirm Ethernet link, DHCP lease, hostname/IP, SSH key and that first-boot setup completed.
   After re-flashing a Pi use **Forget host key**.
 - **Port 22 not reachable:** the Pi is off, still booting, has another IP, or SSH is not running.
 - **Key rejected:** the Pi was flashed with a different public key. Flash again with the key shown on the
-  Settings tab, or use Add existing Pi to install the key with the password.
+  Settings page, or use Add existing Pi to install the key with the password.
 - **Find Pis finds nothing:** click Diagnose connection in the Add existing Pi dialog. A Pi on a bare cable
   with no DHCP server gets no normal address. Turn on Internet Connection Sharing for the Ethernet adapter, or use
   your router.
@@ -393,8 +423,65 @@ WSL distro on this PC. File: `provisioning/wslconfig.py`.
 - **pi-health.service installed but no logs:** open a terminal to the Pi and run
   `systemctl status pi-health.service` and `journalctl -u pi-health.service -n 50`. Check that
   `remote/files/pi_health_logger.py` exists on this PC, because the playbook copies it from there.
+- **List connected ESPs shows 0 ports:** the board is not powered, or the USB cable is a charge-only cable
+  without data lines. Run `dmesg | tail` on the Pi right after plugging it in.
+- **ESP flashing fails with "Failed to connect" or "Wrong boot mode":** the board does not enter flash mode by
+  itself. Try 115200 baud, another cable, or hold BOOT on the board while it connects.
+- **ESP flashing fails with "port is busy" or "Permission denied":** another program on the Pi has the serial
+  port open. Stop it (for example `sudo fuser -k /dev/ttyUSB0`) and try again.
 
-## 15. Possible next implementation steps if I got time
+## 15. ESP32 boards page
+
+ESP32 boards that are plugged into a Pi with a USB cable show up on that Pi as a serial port: `/dev/ttyUSB0`,
+`/dev/ttyUSB1`, ... for boards with a USB-to-serial chip (CP2102, CH340) and `/dev/ttyACM0`, ... for boards with
+native USB (ESP32-S3, -C3, -C6). The **ESP32 boards** page sends a firmware file from this PC to the selected Pis
+and flashes it with [esptool](https://docs.espressif.com/projects/esptool/) on the Pi itself, so the boards
+never have to be connected to the PC. Compiling stays on the PC (Arduino IDE, PlatformIO or ESP-IDF).
+
+How it works:
+
+1. **Which boards.** **List connected ESPs** shows every USB serial port on every selected Pi in the Activity page,
+   with its `/dev/serial/by-id` name (USB chip and serial number) and its `/dev/serial/by-path` name (the USB
+   socket it is plugged into). Tick **Also read chip type and MAC** to ask every board for its chip with
+   `esptool chip_id`; this restarts the boards. Nothing else is changed. Uses `remote/esp_list.yml`.
+   The **Port filter** limits every action to matching ports, for example `ttyUSB0`, `CP2102`, `CH340` or a
+   USB socket such as `usb-0:1.2`. Leave it empty to use every ESP on the selected Pis. Two boards with the same
+   USB chip and no serial number get the same by-id name, so use the USB socket (by-path) to tell them apart.
+2. **Firmware.** Choose a layout:
+   - **Merged binary (one file at 0x0)**, the easiest. One `.bin` that holds the bootloader, partition table
+     and app. Arduino IDE: *Sketch > Export Compiled Binary* (the `*.merged.bin` file). PlatformIO or ESP-IDF:
+     `esptool merge_bin`.
+   - **Separate files** for the classic ESP32 (bootloader at `0x1000`) or the ESP32-S3/C3/C6 (bootloader at
+     `0x0`): bootloader, partitions (`0x8000`), `boot_app0.bin` (`0xe000`, Arduino only) and the app (`0x10000`).
+     Leave a row empty when you do not have that file.
+   - **Custom**: type the offset (hex) for every file, for example from PlatformIO's verbose upload output.
+3. **Flash.** Choose the chip (`auto` detects it) and the speed (460800 baud by default; use 115200 if a long
+   USB cable or a hub makes it fail). **Erase the whole flash first** also clears saved Wi-Fi settings and
+   other NVS data. **Flash the ESPs on the selected Pis** runs `remote/esp_flash.yml`:
+   - installs the `esptool` package on the Pi when it is missing (needs internet the first time),
+   - copies the files to `/var/tmp/pimanager-esp/` on the Pi,
+   - runs `esptool --chip <chip> --port <port> --baud <speed> write_flash <offset> <file> ...` for every
+     matching port, one board after the other (the Pis work in parallel). esptool verifies the written data
+     and restarts the board afterwards,
+   - removes the files again and reports `OK` or `FAILED` per board in the Activity page (the full esptool
+     output is in `logs/ansible.log`). A Pi with a failed board is marked as failed.
+
+   **Erase flash only** wipes the firmware and all data of the matching boards (`esptool erase_flash`).
+
+Notes:
+
+- esptool runs as root on the Pi, so the Pi user does not have to be in the `dialout` group.
+- Most dev boards switch to flash mode by themselves (esptool toggles DTR/RTS). A bare module or a board that
+  needs the BOOT button held while connecting cannot be flashed remotely.
+- Only one program can use a serial port. Stop a serial monitor or your own script on the Pi that reads the
+  ESP, or esptool reports that the port is busy.
+- All matching boards get the same firmware. Use the port filter to give different boards different firmware.
+- Files: `provisioning/esp_tab.py`, `remote/esp_list.yml`, `remote/esp_flash.yml`.
+- Command line equivalent: `cd remote && ansible-playbook -i ../generated/inventory.ini esp_list.yml --limit pi-01`
+- By hand on a Pi: `ls -l /dev/serial/by-id/`, then `sudo apt install esptool` and
+  `esptool --port /dev/ttyUSB0 chip_id`.
+
+## 16. Possible next implementation steps if I got time
 
 - Add a dry-run mode and preflight validation for every target before an Ansible run.
 - Add per-device progress bars for flashing and Ansible runs.

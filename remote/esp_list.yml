@@ -1,0 +1,79 @@
+---
+# Lists the USB serial ports (ESP32 boards) connected to every Pi. Changes nothing on the Pis.
+# Variables passed in by the app:
+#   esp_port_filter  part of a port name to show only matching ports ("" = all)
+#   esp_probe        true: also ask every board for its chip type and MAC with esptool.
+#                    This resets the boards, so the firmware on them restarts.
+- name: List the ESP32 boards on the Pis
+  hosts: raspberry_pis
+  become: true
+  gather_facts: false
+
+  vars:
+    esp_port_filter: ""
+    esp_probe: false
+
+  tasks:
+    - name: Find the USB serial ports
+      ansible.builtin.shell: |
+        shopt -s nullglob
+        for port in /dev/ttyUSB* /dev/ttyACM*; do
+          id=""; path=""
+          for link in /dev/serial/by-id/*; do
+            [ "$(readlink -f "$link")" = "$port" ] && id=$(basename "$link")
+          done
+          for link in /dev/serial/by-path/*; do
+            [ "$(readlink -f "$link")" = "$port" ] && path=$(basename "$link")
+          done
+          echo "$port|$id|$path"
+        done
+      args:
+        executable: /bin/bash
+      register: found
+      changed_when: false
+
+    - name: Keep the ports that match the filter
+      ansible.builtin.set_fact:
+        esp_rows: "{{ found.stdout_lines | select('search', esp_port_filter | regex_escape) | list }}"
+
+    - name: Report the ports
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}: {{ esp_rows | length }} port(s){{ ':' if esp_rows else
+          ' (is the ESP plugged in and is the USB cable a data cable?)' }}
+          {% for row in esp_rows %}{% set p = row.split('|') %}
+          [{{ p[0] }}  id={{ p[1] or '-' }}  usb-path={{ p[2] or '-' }}]{% endfor %}
+
+    - name: Read the chip type and MAC
+      when: esp_probe | bool and esp_rows | length > 0
+      block:
+        - name: Install esptool
+          ansible.builtin.apt:
+            name: esptool
+            state: present
+            update_cache: true
+            cache_valid_time: 86400
+
+        - name: Find the esptool command
+          ansible.builtin.shell: command -v esptool || command -v esptool.py
+          register: tool
+          changed_when: false
+
+        - name: Ask every board for its chip type and MAC
+          ansible.builtin.command:
+            argv: ["{{ tool.stdout }}", "--port", "{{ item.split('|')[0] }}", "chip_id"]
+          loop: "{{ esp_rows }}"
+          register: probed
+          failed_when: false
+          changed_when: false
+
+        - name: Report the chips
+          ansible.builtin.debug:
+            msg: >-
+              {{ inventory_hostname }} {{ item.item.split('|')[0] }}:
+              {{ (item.stdout_lines | select('search', '(?i)chip is|chip type|^mac') | list | join('  '))
+                 if item.rc == 0 else 'NO ANSWER (rc=' ~ item.rc ~ '): ' ~
+                 ((item.stdout_lines + item.stderr_lines)[-1:] | join(' ')) }}
+          loop: "{{ probed.results }}"
+          loop_control:
+            label: "{{ item.item.split('|')[0] }}"

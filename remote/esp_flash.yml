@@ -1,0 +1,141 @@
+---
+# Flashes (or erases) the ESP32 boards that are connected to the Pis over USB, with esptool.
+# The firmware files are copied from this PC to /var/tmp on the Pi, every matching port is
+# flashed one after the other, and the files are removed again. The Pis run in parallel.
+# Variables passed in by the app:
+#   esp_action       "flash" or "erase"
+#   esp_files        list of {src: WSL path on this PC, name: file name on the Pi}
+#   esp_flash_args   flat list of offset, path pairs for write_flash, for example
+#                    ["0x0", "/var/tmp/pimanager-esp/0-firmware.bin"]
+#   esp_chip         auto, esp32, esp32s3, esp32c3, ...
+#   esp_baud         flash speed, for example 460800
+#   esp_port_filter  part of a port name to flash only matching ports ("" = all)
+#   esp_erase_all    true: erase the whole flash before writing (also clears NVS / Wi-Fi settings)
+- name: Flash the ESP32 boards on the Pis
+  hosts: raspberry_pis
+  become: true
+  gather_facts: false
+
+  vars:
+    esp_dir: /var/tmp/pimanager-esp
+    esp_action: flash
+    esp_files: []
+    esp_flash_args: []
+    esp_chip: auto
+    esp_baud: 460800
+    esp_port_filter: ""
+    esp_erase_all: false
+
+  tasks:
+    - name: Check the variables
+      ansible.builtin.assert:
+        that:
+          - esp_action in ['flash', 'erase']
+          - esp_action == 'erase' or (esp_files | length > 0 and esp_flash_args | length == 2 * (esp_files | length))
+        fail_msg: "Nothing to flash: choose at least one firmware file"
+        quiet: true
+
+    - name: Install esptool
+      ansible.builtin.apt:
+        name: esptool
+        state: present
+        update_cache: true
+        cache_valid_time: 86400
+
+    - name: Find the esptool command
+      ansible.builtin.shell: command -v esptool || command -v esptool.py
+      register: tool
+      changed_when: false
+
+    - name: Find the USB serial ports
+      ansible.builtin.shell: |
+        shopt -s nullglob
+        for port in /dev/ttyUSB* /dev/ttyACM*; do
+          names="$port"
+          for link in /dev/serial/by-id/* /dev/serial/by-path/*; do
+            [ "$(readlink -f "$link")" = "$port" ] && names="$names|$(basename "$link")"
+          done
+          echo "$names"
+        done
+      args:
+        executable: /bin/bash
+      register: found
+      changed_when: false
+
+    - name: Keep the ports that match the filter
+      ansible.builtin.set_fact:
+        esp_ports: >-
+          {{ found.stdout_lines | select('search', esp_port_filter | regex_escape)
+             | map('regex_replace', '\|.*$', '') | list }}
+
+    - name: Stop when no ESP is connected
+      ansible.builtin.fail:
+        msg: >-
+          {{ inventory_hostname }}: no USB serial port found{{ ' that matches ' ~ esp_port_filter
+          if esp_port_filter else '' }}. Use "List connected ESPs" to check.
+      when: esp_ports | length == 0
+
+    - name: Flash
+      when: esp_action == 'flash'
+      block:
+        - name: Create the folder for the firmware
+          ansible.builtin.file:
+            path: "{{ esp_dir }}"
+            state: directory
+            mode: "0700"
+
+        - name: Copy the firmware files to the Pi
+          ansible.builtin.copy:
+            src: "{{ item.src }}"
+            dest: "{{ esp_dir }}/{{ item.name }}"
+            mode: "0600"
+          loop: "{{ esp_files }}"
+          loop_control:
+            label: "{{ item.name }}"
+
+        - name: Write the firmware to every board
+          ansible.builtin.command:
+            argv: >-
+              {{ [tool.stdout, '--chip', esp_chip, '--port', item, '--baud', esp_baud | string, 'write_flash']
+                 + (['--erase-all'] if esp_erase_all | bool else []) + esp_flash_args }}
+          loop: "{{ esp_ports }}"
+          register: esp_run
+          failed_when: false
+          changed_when: esp_run.rc == 0
+
+      always:
+        - name: Remove the firmware files from the Pi
+          ansible.builtin.file:
+            path: "{{ esp_dir }}"
+            state: absent
+
+    - name: Erase the whole flash of every board
+      ansible.builtin.command:
+        argv: ["{{ tool.stdout }}", "--chip", "{{ esp_chip }}", "--port", "{{ item }}", "erase_flash"]
+      loop: "{{ esp_ports }}"
+      register: esp_erase_run
+      failed_when: false
+      changed_when: esp_erase_run.rc == 0
+      when: esp_action == 'erase'
+
+    - name: Collect the results
+      ansible.builtin.set_fact:
+        esp_results: "{{ (esp_run if esp_action == 'flash' else esp_erase_run).results | default([]) }}"
+
+    - name: Report every board
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }} {{ item.item }}: {{ 'OK' if item.rc == 0 else 'FAILED (rc=' ~ item.rc ~ ')' }}
+          {{ ((item.stdout_lines | default([])) + (item.stderr_lines | default([])))
+             | select('search', '(?i)chip is|chip type|hash of data verified|error|fatal|failed|timed out|busy')
+             | list | join('  ') }}
+      loop: "{{ esp_results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Fail when a board could not be flashed
+      ansible.builtin.fail:
+        msg: >-
+          {{ inventory_hostname }}: {{ esp_results | rejectattr('rc', 'equalto', 0) | map(attribute='item')
+          | join(', ') }} failed. See the lines above (or logs/ansible.log) for the esptool output.
+      when: esp_results | rejectattr('rc', 'equalto', 0) | list | length > 0
