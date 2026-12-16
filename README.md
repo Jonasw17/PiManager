@@ -468,11 +468,16 @@ How it works:
    - copies esptool from this PC to the Pi the first time (`/opt/pimanager/esptool`, see below). The Pis
      do not need internet,
    - copies the files to `/var/tmp/pimanager-esp/` on the Pi,
+   - stops the camera client (`rpi-camera-client` or `rpi_client`), because it keeps the ESP's port open,
+   - opens every Thermal45 port (`usb-Meridian_…`) at 1200 baud. Firmware 2.26 and newer then restarts into flash
+     mode by itself; older firmware ignores it,
    - runs `esptool --chip <chip> --port <port> --baud <speed> write_flash <offset> <file> ...` for every
      matching port, one board after the other (the Pis work in parallel). esptool verifies the written data
      and restarts the board afterwards,
    - removes the files again and reports `OK` or `FAILED` per board in the Activity page (the full esptool
-     output is in `logs/ansible.log`). A Pi with a failed board is marked as failed.
+     output is in `logs/ansible.log`). A Pi with a failed board is marked as failed,
+   - waits until the firmware's own USB device is back and starts the camera client again (also when
+     flashing failed).
 
    **Erase flash only** wipes the firmware and all data of the matching boards (`esptool erase_flash`).
 
@@ -492,6 +497,13 @@ Notes:
   then BOOT must be held while plugging the board in, so it cannot be re-flashed remotely. Use the board's
   "UART" USB port for the Pi when it has one, or have the firmware offer a "reboot to download mode" command.
   Test it with **Also read chip type and MAC**: if the chip answers, flashing works without BOOT.
+  The Thermal45-USB firmware does this from version 2.26 (opening its port at 1200 baud restarts it into flash
+  mode, see `firmware/README.md`, kept outside git). Boards on 2.24 or older still need BOOT once to get 2.26.
+- **After flashing with BOOT held, press RESET** (or replug the board). The chip remembers the BOOT state from
+  power-up, so esptool's restart lands in flash mode again and the camera stays offline. Then restart the
+  camera client, because it does not reconnect to the ESP by itself.
+- Never use **Erase flash only** or **Erase the whole flash first** on the Thermal45 boards: that also wipes
+  their settings and the `meridian` data partition, which is in no backup.
 - Only one program can use a serial port. Stop a serial monitor or your own script on the Pi that reads the
   ESP, or esptool reports that the port is busy.
 - All matching boards get the same firmware. Use the port filter to give different boards different firmware.
