@@ -76,6 +76,7 @@ CONFIG.mkdir(exist_ok=True)
 PROFILE_PATH = CONFIG / "profile.yaml"
 UI_PATH = CONFIG / "ui.json"
 REACH_INTERVAL_MS = 30000
+SSH_RECHECK_S = 300          # re-test the SSH login of a reachable Pi every 5 minutes
 
 
 def is_admin():
@@ -121,6 +122,7 @@ class ProvisionerApp(tk.Tk):
         self.flashing = False
         self.ansible_running = False
         self._scanning = False
+        self._ssh_busy = set()       # Pis with an SSH login test running
         self._disk_sig = None
         self._last_scan_err = ""
         self.found_ips = {}
@@ -315,13 +317,25 @@ class ProvisionerApp(tk.Tk):
         self.detail.refresh(name)
 
     def _poll_reach(self):
-        """Check port 22 of every Pi in the background so the cards show online or offline."""
+        """Check port 22 of every Pi in the background. A Pi whose port answers also gets an SSH login
+        test (see _auto_ssh_test), because the card only shows Online when both work."""
         for name in list(self.device_names):
             ip = self._ip_for(name)
             if ip:
                 threading.Thread(target=lambda n=name, i=ip: self.events.put(
                     ("reach", (n, i, ssh_test.check_port(i)))), daemon=True).start()
         self.after(REACH_INTERVAL_MS, self._poll_reach)
+
+    def _auto_ssh_test(self, name, ip):
+        """Test the SSH login in the background, without logging every result."""
+        if name in self._ssh_busy:
+            return
+        s = self.settings
+        self._ssh_busy.add(name)
+        threading.Thread(target=self._ssh_worker,
+                         args=(name, ip, s.username, s.ssh_private_key_path, s.wsl_distro,
+                               bool(self.trust_new.get()), True),
+                         daemon=True).start()
 
     def open_adopt(self):
         AdoptDialog(self, ENV_PATH)
@@ -350,6 +364,7 @@ class ProvisionerApp(tk.Tk):
                 self.update_pi(name, ssh_login="No IP", ssh_info="Set its IP in Settings or use Find Pis first.")
                 continue
             self.update_pi(name, ssh_login="testing...", ssh_info="")
+            self._ssh_busy.add(name)
             threading.Thread(target=self._ssh_worker,
                              args=(name, ip, s.username, s.ssh_private_key_path, s.wsl_distro, trust),
                              daemon=True).start()
@@ -357,13 +372,13 @@ class ProvisionerApp(tk.Tk):
         if started:
             self.status.set(f"Testing SSH on {started} Pi(s)...")
 
-    def _ssh_worker(self, name, ip, username, key, distro, trust):
+    def _ssh_worker(self, name, ip, username, key, distro, trust, auto=False):
         if not ssh_test.check_port(ip):
             self.events.put(("ssh", (name, ip, "closed", "Port closed",
-                                     "Port 22 not reachable: Pi off, wrong IP, or SSH not running.")))
+                                     "Port 22 not reachable: Pi off, wrong IP, or SSH not running.", auto)))
             return
         ok, status, info = ssh_test.ssh_login(ip, username, key, distro, trust)
-        self.events.put(("ssh", (name, ip, "open", status, info)))
+        self.events.put(("ssh", (name, ip, "open", status, info, auto)))
 
     def find_ips(self):
         names = list(self.device_names)
@@ -1069,7 +1084,8 @@ class ProvisionerApp(tk.Tk):
         if new.ips != old.ips:
             changes.append("PI_IPS")
             for name in names:
-                self.pi_info.get(name, {}).pop("reach", None)
+                for key in ("reach", "port", "ssh_login", "ssh_info", "ssh_checked"):
+                    self.pi_info.get(name, {}).pop(key, None)
             self.devices.refresh_all()
         if new.wsl_distro != old.wsl_distro:
             changes.append("WSL_DISTRO")
@@ -1130,19 +1146,35 @@ class ProvisionerApp(tk.Tk):
             name, ip, ok = value
             if name in self.device_names and ip == self._ip_for(name):
                 info = self.pi_info.get(name, {})
-                if info.get("reach") is True and not ok:
+                was_up = info.get("reach") is True
+                if was_up and not ok:
                     self.log_message(f"{name} ({ip}) stopped answering on port 22")
                 fields = {"reach": ok, "port": "open" if ok else "closed"}
                 if ok:
                     fields["seen"] = "last seen " + time.strftime("%H:%M")
+                    if not was_up:
+                        # Just came up: an old login result says nothing about the Pi that answers now.
+                        fields.update(ssh_login=None, ssh_info="", ssh_checked=None)
                 self.update_pi(name, **fields)
+                checked = self.pi_info[name].get("ssh_checked")
+                if ok and (checked is None or time.monotonic() - checked > SSH_RECHECK_S):
+                    self._auto_ssh_test(name, ip)
         elif kind == "ssh":
-            name, ip, port, login, info = value
-            if name in self.device_names:
-                self.update_pi(name, port=port, ssh_login=login, ssh_info=info, reach=port == "open")
-            self.log_message(f"SSH {name} ({ip}): {login if port == 'open' else 'port closed'}"
-                             + (f" - {info}" if info else ""))
-            self.status.set("SSH test finished")
+            name, ip, port, login, info, auto = value
+            self._ssh_busy.discard(name)
+            if name not in self.device_names or ip != self._ip_for(name):
+                return
+            old = self.pi_info.get(name, {}).get("ssh_login")
+            self.update_pi(name, port=port, ssh_login=login, ssh_info=info, reach=port == "open",
+                           ssh_checked=time.monotonic())
+            line = (f"SSH {name} ({ip}): {login if port == 'open' else 'port closed'}"
+                    + (f" - {info}" if info else ""))
+            if not auto:
+                self.log_message(line)
+                self.status.set("SSH test finished")
+            elif port == "open" and login != old and not (old in (None, "testing...") and login == "OK"):
+                # Background test: only log when the login result changes.
+                self.log_message(line)
         elif kind == "retest":
             self._start_ssh_tests([value])
         elif kind == "found":

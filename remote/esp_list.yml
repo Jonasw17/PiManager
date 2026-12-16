@@ -62,9 +62,14 @@
           ansible.builtin.debug:
             msg: >-
               {{ inventory_hostname }} {{ item.item.split('|')[0] }}:
-              {{ (item.stdout_lines | select('search', '(?i)chip is|chip type|^mac') | list | join('  '))
-                 if item.rc == 0 else 'NO ANSWER (rc=' ~ item.rc ~ '): ' ~
-                 ((item.stdout_lines + item.stderr_lines)[-1:] | join(' ')) }}
+              {% set out = item.stdout_lines + item.stderr_lines %}
+              {% set err = out | select('search', '(?i)fatal error|failed to connect|wrong boot|timed out|busy|permission') | list %}
+              {% set usb_id = item.item.split('|')[1] %}
+              {{ (out | select('search', '(?i)chip is|chip type|^mac') | list | join('  '))
+                 if item.rc == 0 else 'NO ANSWER (rc=' ~ item.rc ~ '): ' ~ ((err or out[-1:]) | first | default('')) }}
+              {{ ' The running firmware has its own USB device (' ~ usb_id ~ '), so esptool cannot reset the chip:
+              hold BOOT while plugging the board in, or use its UART USB port.'
+                 if item.rc != 0 and usb_id and 'Espressif' not in usb_id and '/ttyACM' in item.item else '' }}
           loop: "{{ probed.results }}"
           loop_control:
             label: "{{ item.item.split('|')[0] }}"

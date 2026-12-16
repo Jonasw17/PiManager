@@ -12,26 +12,43 @@ FILTERS = [("all", "All"), ("online", "Online"), ("offline", "Offline"), ("warni
            ("unknown", "Not checked")]
 
 
+def check_texts(info: dict):
+    """Return (port, ssh): a short result for each of the two checks behind the status."""
+    reach = info.get("reach")
+    login = info.get("ssh_login")
+    port = {True: "open", False: "closed"}.get(reach, "not checked")
+    if reach is False:
+        ssh = "-"
+    elif login == "testing..." or (login is None and reach is True):
+        ssh = "checking..."
+    else:
+        ssh = login or "not checked"
+    return port, ssh
+
+
 def pi_status(info: dict, has_ip: bool):
-    """Return (kind, label, note) for a Pi from what the app knows about it."""
+    """Return (kind, label, note) for a Pi from what the app knows about it.
+
+    Online means both checks passed: port 22 answers and the SSH login with the app's key works.
+    """
     if not has_ip:
         return "unknown", "No IP", "Set its address in Settings or use Find Pis"
-    problems = []
-    login = info.get("ssh_login")
-    if login and login not in ("OK", "testing..."):
-        problems.append(f"SSH: {login}")
-    if info.get("job_problem"):
-        problems.append(info["job_problem"])
-    sev = info.get("sev")
-    if sev in ("warn", "bad") and info.get("sample_note"):
-        problems.append(info["sample_note"])
     reach = info.get("reach")
+    login = info.get("ssh_login")
     if reach is False:
         return "offline", "Offline", info.get("seen") or "Port 22 not reachable"
-    if problems:
-        return "warning", "Warning", problems[0]
-    if reach is True or login == "OK" or info.get("sample_ok"):
-        return "online", "Online", info.get("ssh_info") or "Port 22 open"
+    if login and login not in ("OK", "testing..."):
+        return "warning", "SSH failed", f"Port 22 open, but the SSH login failed: {login}"
+    if login == "OK":
+        problems = [info.get("job_problem")]
+        if info.get("sev") in ("warn", "bad"):
+            problems.append(info.get("sample_note"))
+        problems = [p for p in problems if p]
+        if problems:
+            return "warning", "Warning", problems[0]
+        return "online", "Online", info.get("ssh_info") or "Port 22 open and SSH login works"
+    if reach is True:
+        return "unknown", "Checking SSH", "Port 22 open, testing the SSH login..."
     return "unknown", "Not checked", "Waiting for the first check"
 
 
@@ -130,7 +147,9 @@ class DevicesPage:
         b = badge(top)
         b.pack(side="right")
         note = ttk.Label(c, style="Muted.TLabel", wraplength=CARD_WIDTH - 30)
-        note.pack(anchor="w", pady=(6, 10))
+        note.pack(anchor="w", pady=(6, 2))
+        checks = ttk.Label(c, style="Small.TLabel", wraplength=CARD_WIDTH - 30)
+        checks.pack(anchor="w", pady=(0, 10))
         stats = ttk.Frame(c)
         stats.pack(fill="x")
         values = {}
@@ -142,9 +161,9 @@ class DevicesPage:
             values[label] = v
         ttk.Button(c, text="Details", style="Link.TButton",
                    command=lambda n=name: self.app.open_detail(n)).pack(anchor="w", pady=(8, 0))
-        for widget in (c, top, note, stats):
+        for widget in (c, top, note, checks, stats):
             widget.bind("<Double-1>", lambda _e, n=name: self.app.open_detail(n))
-        return {"frame": c, "badge": b, "note": note, "values": values, "kind": "unknown"}
+        return {"frame": c, "badge": b, "note": note, "checks": checks, "values": values, "kind": "unknown"}
 
     def _on_resize(self, event):
         cols = max(1, event.width // CARD_WIDTH)
@@ -191,6 +210,8 @@ class DevicesPage:
         entry["kind"] = kind
         set_badge(entry["badge"], label, kind)
         entry["note"].configure(text=(ip + " · " if ip else "") + note)
+        port, ssh = check_texts(info)
+        entry["checks"].configure(text=f"Port 22: {port}  ·  SSH login: {ssh}" if ip else "")
         v = entry["values"]
         v["CPU temp"].configure(text=info.get("temp") or "-")
         v["RAM"].configure(text=info.get("ram") or "-")

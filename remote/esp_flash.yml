@@ -3,6 +3,8 @@
 # esptool itself is copied from this PC too (tasks/esptool.yml), so the Pis need no internet.
 # The firmware files are copied from this PC to /var/tmp on the Pi, every matching port is
 # flashed one after the other, and the files are removed again. The Pis run in parallel.
+# The camera service is stopped while flashing and started again afterwards. Boards with
+# Thermal45-USB 2.26+ are put into download mode with a 1200-baud touch, so BOOT is not needed.
 # Variables passed in by the app:
 #   esp_action       "flash" or "erase"
 #   esp_files        list of {src: WSL path on this PC, name: file name on the Pi}
@@ -26,6 +28,8 @@
     esp_baud: 460800
     esp_port_filter: ""
     esp_erase_all: false
+    # Camera client services that keep the ESP's port open (the name differs per Pi)
+    esp_camera_services: [rpi-camera-client, rpi_client]
 
   tasks:
     - name: Check the variables
@@ -67,48 +71,125 @@
           if esp_port_filter else '' }}. Use "List connected ESPs" to check.
       when: esp_ports | length == 0
 
-    - name: Flash
-      when: esp_action == 'flash'
+    - name: Flash or erase, with the camera service stopped
       block:
-        - name: Create the folder for the firmware
-          ansible.builtin.file:
-            path: "{{ esp_dir }}"
-            state: directory
-            mode: "0700"
+        # The camera client keeps the ESP's port open; esptool then fails with "multiple access on port".
+        - name: Stop the camera service so it releases the port
+          ansible.builtin.shell: |
+            for s in {{ esp_camera_services | join(' ') }}; do
+              if systemctl is-active --quiet "$s"; then systemctl stop "$s" && echo "$s"; fi
+            done
+          args:
+            executable: /bin/bash
+          register: esp_stopped
+          changed_when: esp_stopped.stdout_lines | length > 0
 
-        - name: Copy the firmware files to the Pi
-          ansible.builtin.copy:
-            src: "{{ item.src }}"
-            dest: "{{ esp_dir }}/{{ item.name }}"
-            mode: "0600"
-          loop: "{{ esp_files }}"
-          loop_control:
-            label: "{{ item.name }}"
+        # Thermal45-USB firmware 2.26 and newer restarts into download mode when its port is opened at
+        # 1200 baud, so BOOT is not needed. Older firmware ignores it; those boards still need BOOT.
+        - name: Ask the boards to restart into download mode (1200-baud touch)
+          ansible.builtin.shell: |
+            shopt -s nullglob
+            id_of() { for l in /dev/serial/by-id/*; do [ "$(readlink -f "$l")" = "$1" ] && basename "$l"; done; }
+            jtag() { for l in /dev/serial/by-id/*Espressif_USB_JTAG*; do readlink -f "$l"; done | sort; }
+            before=$(jtag)
+            touched=0; keep=()
+            for port in {{ esp_ports | map('quote') | join(' ') }}; do
+              if id_of "$port" | grep -q 'Meridian'; then
+                stty -F "$port" 1200 2>/dev/null && touched=$((touched + 1)) || keep+=("$port")
+              else
+                keep+=("$port")
+              fi
+            done
+            new=(); n_new=0
+            if [ "$touched" -gt 0 ]; then
+              for i in $(seq 1 20); do
+                sleep 0.5
+                mapfile -t new < <(comm -13 <(echo "$before") <(jtag) | grep .)
+                n_new=$(printf '%s\n' "${new[@]}" | grep -c .)
+                [ "$n_new" -ge "$touched" ] && break
+              done
+              echo "touched=$touched in_download_mode=$n_new" >&2
+            fi
+            # Boards that did not switch keep their old port, so esptool reports them (BOOT hint).
+            mapfile -t still < <(for p in {{ esp_ports | map('quote') | join(' ') }}; do [ -e "$p" ] && id_of "$p" | grep -q Meridian && echo "$p"; done)
+            printf '%s\n' "${keep[@]}" "${new[@]}" "${still[@]}" | grep . | sort -u || true
+          args:
+            executable: /bin/bash
+          register: esp_touch
+          changed_when: "'touched=' in esp_touch.stderr"
 
-        - name: Write the firmware to every board
+        - name: Use the ports in download mode
+          ansible.builtin.set_fact:
+            esp_ports: "{{ esp_touch.stdout_lines }}"
+
+        - name: Stop when a board did not come back after the restart
+          ansible.builtin.fail:
+            msg: >-
+              {{ inventory_hostname }}: the board restarted but did not come back in download mode.
+              Unplug and replug it (that starts the normal firmware), then try again or hold BOOT.
+          when: esp_ports | length == 0
+
+        - name: Flash
+          when: esp_action == 'flash'
+          block:
+            - name: Create the folder for the firmware
+              ansible.builtin.file:
+                path: "{{ esp_dir }}"
+                state: directory
+                mode: "0700"
+
+            - name: Copy the firmware files to the Pi
+              ansible.builtin.copy:
+                src: "{{ item.src }}"
+                dest: "{{ esp_dir }}/{{ item.name }}"
+                mode: "0600"
+              loop: "{{ esp_files }}"
+              loop_control:
+                label: "{{ item.name }}"
+
+            - name: Write the firmware to every board
+              ansible.builtin.command:
+                argv: >-
+                  {{ esp_tool + ['--chip', esp_chip, '--port', item, '--baud', esp_baud | string, 'write_flash']
+                     + (['--erase-all'] if esp_erase_all | bool else []) + esp_flash_args }}
+              loop: "{{ esp_ports }}"
+              register: esp_run
+              failed_when: false
+              changed_when: esp_run.rc == 0
+
+          always:
+            - name: Remove the firmware files from the Pi
+              ansible.builtin.file:
+                path: "{{ esp_dir }}"
+                state: absent
+
+        - name: Erase the whole flash of every board
           ansible.builtin.command:
-            argv: >-
-              {{ esp_tool + ['--chip', esp_chip, '--port', item, '--baud', esp_baud | string, 'write_flash']
-                 + (['--erase-all'] if esp_erase_all | bool else []) + esp_flash_args }}
+            argv: "{{ esp_tool + ['--chip', esp_chip, '--port', item, 'erase_flash'] }}"
           loop: "{{ esp_ports }}"
-          register: esp_run
+          register: esp_erase_run
           failed_when: false
-          changed_when: esp_run.rc == 0
+          changed_when: esp_erase_run.rc == 0
+          when: esp_action == 'erase'
 
       always:
-        - name: Remove the firmware files from the Pi
-          ansible.builtin.file:
-            path: "{{ esp_dir }}"
-            state: absent
+        - name: Wait until the firmware's own USB device is back (at most 15 s)
+          ansible.builtin.shell: |
+            for i in $(seq 1 30); do
+              ls /dev/serial/by-id/ 2>/dev/null | grep -q Meridian && exit 0
+              sleep 0.5
+            done
+            exit 0
+          args:
+            executable: /bin/bash
+          changed_when: false
+          when: esp_stopped.stdout_lines | default([]) | length > 0
 
-    - name: Erase the whole flash of every board
-      ansible.builtin.command:
-        argv: "{{ esp_tool + ['--chip', esp_chip, '--port', item, 'erase_flash'] }}"
-      loop: "{{ esp_ports }}"
-      register: esp_erase_run
-      failed_when: false
-      changed_when: esp_erase_run.rc == 0
-      when: esp_action == 'erase'
+        - name: Start the camera service again
+          ansible.builtin.systemd_service:
+            name: "{{ item }}"
+            state: started
+          loop: "{{ esp_stopped.stdout_lines | default([]) }}"
 
     - name: Collect the results
       ansible.builtin.set_fact:
