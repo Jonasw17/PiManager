@@ -6,7 +6,7 @@ from tkinter import ttk
 
 from provisioning.theme import FONT
 from provisioning.ui import badge, set_badge, card
-from provisioning.devices_page import pi_status
+from provisioning.devices_page import pi_status, check_texts
 
 
 class DetailPage:
@@ -143,8 +143,8 @@ class DetailPage:
         t["Core voltage"][1].configure(text="normal 0.8 to 1.0 V")
         t["Power"][0].configure(text=info.get("power") or "-")
         t["Power"][1].configure(text=s.get("power", "") if s.get("power") not in ("", "OK", None) else "")
-        lines = [f"Port 22: {info.get('port', 'not checked')}",
-                 f"SSH login: {info.get('ssh_login', 'not tested')}"]
+        port, ssh = check_texts(info)
+        lines = [f"Port 22: {port}", f"SSH login: {ssh}"]
         if info.get("ssh_info"):
             lines.append(info["ssh_info"])
         if info.get("job_problem"):

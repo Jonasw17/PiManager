@@ -130,7 +130,7 @@ The window has a sidebar on the left with these pages:
 
 | Page | What you do there |
 | --- | --- |
-| **Devices** | See every Pi as a card (online, offline, warning, not checked) with CPU temperature, RAM and power. Tick the Pis you want to work on: that selection is used by every other page. The dark bar at the bottom runs Configure, Test SSH, Open terminal, Send file, Reboot and Forget host key on the selected Pis. **Find Pis on network**, **Add existing Pi** and **Provision new Pis** are at the top. |
+| **Devices** | See every Pi as a card (online, offline, SSH failed, warning, not checked) with CPU temperature, RAM and power. Tick the Pis you want to work on: that selection is used by every other page. The dark bar at the bottom runs Configure, Test SSH, Open terminal, Send file, Reboot and Forget host key on the selected Pis. **Find Pis on network**, **Add existing Pi** and **Provision new Pis** are at the top. |
 | **Pi detail** | Click **Details** on a card. Shows one Pi: its connection, a history of what the app did with it, and the form to change its hostname or IP address. |
 | **Provision** | A wizard in four steps: image, access (user and SSH key), drives (give every USB drive a Pi name) and flash (type `ERASE` to confirm). |
 | **Files and packages** | Sub-tabs for browsing, sending, downloading and deleting files, the package lists, and services and time. |
@@ -141,6 +141,9 @@ The window has a sidebar on the left with these pages:
 | **Setup check** | Opened from the card at the bottom of the sidebar. Shows what is installed and what is missing. |
 
 The app checks port 22 on every Pi every 30 seconds, so the cards show by themselves when a Pi goes offline.
+When port 22 answers it also tests the SSH login with the app's key (right away when a Pi comes up, then every
+5 minutes). Each card shows both results, and the badge only says **Online** when both work. Port open but the
+login fails shows **SSH failed** with the reason (for example *Key rejected* or *Host key problem*).
 **Shift-click** a card's checkbox to select every Pi between it and the one you clicked before. The theme
 button at the bottom of the sidebar switches between light and dark.
 
