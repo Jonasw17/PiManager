@@ -10,9 +10,35 @@ modified by the team, ESP-IDF 5.4.1). Untouched copy of that source: `Thermal45-
 | `backup/Thermal45-USB-app-0x10000.bin` | 2.24, what the boards ran until 16 Dec 2026. Write at `0x10000` |
 | `backup/senxorESP32S3_merged.bin` | Older full image from 4 Dec (bootloader + partitions + app). Write at `0x0` |
 | `Thermal45-USB-2.26-app-0x10000.bin` | 2.24 + flashing without BOOT. Backup: on all boards on 16 Dec 2026 until 2.31. Write at `0x10000`, chip `esp32s3` |
-| `Thermal45-USB-2.31-app-0x10000.bin` | 2.26 + startup guard (see below). **On all 22 boards since 16 Dec 2026.** Write at `0x10000` |
+| `Thermal45-USB-2.31-app-0x10000.bin` | 2.26 + startup guard (see below). On all 22 boards 16–17 Dec 2026, until 2.32. Write at `0x10000` |
+| `Thermal45-USB-2.32-app-0x10000.bin` | 2.31 + sensor settings restored after a sensor reset (see below). **On all 22 boards since 17 Dec 2026** (rpi-19 first as a test). Write at `0x10000` |
 
-Checksums: `backup/SHA256SUMS.txt`, `SHA256SUMS-2.26.txt`, `SHA256SUMS-2.31.txt`.
+Checksums: `backup/SHA256SUMS.txt`, `SHA256SUMS-2.26.txt`, `SHA256SUMS-2.31.txt`, `SHA256SUMS-2.32.txt`.
+
+## What changed in 2.32: no more drop to ~5.3 fps after a sensor error
+
+Problem: some boards ran at ~5.3 instead of ~8.5 ESP fps until the next restart (17 Dec: rpi-08, 14, 19). On a sensor
+error, the firmware resets the sensor (`WREG B0=3`) and restarts capture, but the sensor settings from
+`Initialize_Filter()` were only written at boot. After the reset, register `0xB4` (frame averaging) was 4 instead of
+2, so the sensor made 5.28 instead of 9.98 frames/s. Seen on all three boards (`recoveries=1`, `B4=04`); boards
+without a recovery had `B4=02`.
+
+Fix (source backup before it: `Thermal45-USB-broncode.backup-2.31`; patch: `wijzigingen-2.32.patch`), only in
+`main/senxorTask.c` (+ one counter in `senxorTask.h` / `usbSerialTask.c`):
+- `senxorTask_StartCapture` (boot and recovery after a sensor error) first writes `0xB4`, `0xD0`, `0xD1`, `0xD2`
+  again, with the same values as `Initialize_Filter`, and reads `0xB4` back (up to 5 tries).
+- Every time capture starts in any other way (for example the Pi client's `WREG B1=02` after "2 s no data"),
+  `0xB4` is checked. If it is wrong: stop capture, write the settings, resume capture.
+- New counter `configFixes` in word 11 of every frame's info row (how often the settings had to be restored).
+- Version 2.32.
+
+Test 17 Dec 2026 on rpi-19 (2.32, camera client paused): two forced sensor resets (`WREG B0=03`) followed by a capture
+restart (`WREG B1=02`). Both times `B4` came back as `02`, the sensor ran at 9.98 frames/s and `configFixes` went up
+by one. With 2.31 the same test left `B4=4` and 5.3 fps. The other path, the firmware's own recovery after a real
+sensor error, could not be forced from outside; it uses the same `senxorTask_ApplySensorConfig`.
+
+Quick fix without flashing (lasts until the next sensor reset): stop the camera client and send
+`WREG B1=00`, `B4=02`, `D0=03`, `D1=0A`, `D2=00`, `B1=02`. RREG/WREG accept `XXXX` as checksum, e.g. `#000ARREGB4XXXX`.
 
 ## What changed in 2.31: the startup guard (no more pressing RESET)
 
