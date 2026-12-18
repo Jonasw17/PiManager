@@ -11,9 +11,9 @@ import threading
 import time
 import traceback
 from pathlib import Path
-from provisioning import ssh_test, netconfig
+from provisioning import ssh_test, netconfig, paths
 
-APP_DIR = Path(__file__).resolve().parent
+APP_DIR = paths.DATA_DIR
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -33,7 +33,7 @@ def _show_fatal(text):
 def _crash_hook(exc_type, exc, tb):
     text = "".join(traceback.format_exception(exc_type, exc, tb))
     try:
-        (APP_DIR / "logs").mkdir(exist_ok=True)
+        (APP_DIR / "logs").mkdir(parents=True, exist_ok=True)
         (APP_DIR / "logs" / "crash.log").write_text(text, encoding="utf-8")
     except OSError:
         pass
@@ -68,13 +68,12 @@ from provisioning.provision_page import ProvisionPage
 from provisioning.activity_page import ActivityPage
 from provisioning.ui import Sidebar, page_header, card, set_badge
 
-ROOT = APP_DIR
-CONFIG = ROOT / "config"
-LOG_DIR = ROOT / "logs"
-LOG_DIR.mkdir(exist_ok=True)
-CONFIG.mkdir(exist_ok=True)
-PROFILE_PATH = CONFIG / "profile.yaml"
-UI_PATH = CONFIG / "ui.json"
+REMOTE_DIR = paths.REMOTE_DIR    # the playbooks (inside the install folder when packaged)
+CONFIG = paths.CONFIG_DIR
+LOG_DIR = paths.LOG_DIR
+paths.prepare_data_dir()
+PROFILE_PATH = paths.PROFILE_PATH
+UI_PATH = paths.UI_PATH
 REACH_INTERVAL_MS = 30000
 SSH_RECHECK_S = 300          # re-test the SSH login of a reachable Pi every 5 minutes
 
@@ -86,8 +85,8 @@ def is_admin():
         return False
 
 
-ENV_PATH = ROOT / ".env"
-GENERATED = ROOT / "generated"
+ENV_PATH = paths.ENV_PATH
+GENERATED = paths.GENERATED_DIR
 
 
 def disk_key(disk):
@@ -205,7 +204,7 @@ class ProvisionerApp(tk.Tk):
         self.esp = EspTab(self, self.pages["esp"].body)
         self.monitor = MonitorTab(self, self.pages["monitor"].body, LOG_DIR / "metrics")
         self._build_settings_page()
-        self.help = HelpTab(self, self.pages["setup"].body, is_admin, str(ROOT))
+        self.help = HelpTab(self, self.pages["setup"].body, is_admin, str(REMOTE_DIR))
 
     def show_page(self, key):
         if key not in self.pages:
@@ -961,7 +960,7 @@ class ProvisionerApp(tk.Tk):
 
     def run_playbook(self, playbook_name, targets, extra_vars, title):
         """Run one playbook from the remote folder on the given Pis through WSL."""
-        playbook = ROOT / "remote" / playbook_name
+        playbook = REMOTE_DIR / playbook_name
         if not playbook.exists():
             messagebox.showerror("Missing file", f"remote/{playbook_name} is missing.")
             return False
@@ -989,9 +988,10 @@ class ProvisionerApp(tk.Tk):
     def _ansible_worker(self, jid, playbook_name, targets, extra_vars):
         code = None
         try:
-            wsl_root = to_wsl_path(str(ROOT))
+            remote_wsl = to_wsl_path(str(REMOTE_DIR))
+            inventory_wsl = to_wsl_path(str(GENERATED / "inventory.ini"))
             profile_wsl = to_wsl_path(str(PROFILE_PATH))
-            shell_cmd = build_command(wsl_root, playbook_name, targets, len(self.device_names),
+            shell_cmd = build_command(remote_wsl, inventory_wsl, playbook_name, targets, len(self.device_names),
                                       profile_wsl=profile_wsl, extra_vars=extra_vars)
             self.events.put(("status", f"Running {playbook_name} through WSL..."))
             distro = load_settings(ENV_PATH).wsl_distro
@@ -1261,12 +1261,17 @@ def ensure_admin():
             return
     except Exception:
         return
-    exe = Path(sys.executable)
-    pythonw = exe.with_name("pythonw.exe")
-    launcher = str(pythonw if pythonw.is_file() else exe)
-    script = str(Path(sys.argv[0]).resolve())
+    if paths.FROZEN:
+        # Packaged exe: start the exe itself again, elevated.
+        launcher = sys.executable
+        params = "--elevated"
+    else:
+        exe = Path(sys.executable)
+        pythonw = exe.with_name("pythonw.exe")
+        launcher = str(pythonw if pythonw.is_file() else exe)
+        params = f'"{Path(sys.argv[0]).resolve()}" --elevated'
     result = ctypes.windll.shell32.ShellExecuteW(
-        None, "runas", launcher, f'"{script}" --elevated', str(ROOT), 1)
+        None, "runas", launcher, params, str(paths.EXE_DIR), 1)
     if result > 32:
         sys.exit(0)
     # Declined: continue. The status bar warns that flashing will fail.
@@ -1274,8 +1279,10 @@ def ensure_admin():
 
 def fix_tcl_env():
     """Point Tcl/Tk at the base Python install. The elevated process can lose
-    this, which gives 'Can't find a usable init.tcl'."""
+    this, which gives 'Can't find a usable init.tcl'. The packaged exe brings its own Tcl/Tk."""
     import sys
+    if paths.FROZEN:
+        return
     base = Path(sys.base_prefix) / "tcl"
     if not base.is_dir():
         return

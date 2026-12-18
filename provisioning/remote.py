@@ -17,13 +17,14 @@ def to_wsl_path(path: str) -> str:
     return text
 
 
-def build_command(wsl_root: str, playbook: str, targets: list, forks: int,
+def build_command(remote_wsl: str, inventory_wsl: str, playbook: str, targets: list, forks: int,
                   profile_wsl: str = "", extra_vars: dict | None = None) -> str:
-    """Build the bash command that runs one playbook from the remote folder."""
-    parts = ["ansible-playbook", "-i", f"{wsl_root}/generated/inventory.ini", playbook,
+    """Build the bash command that runs one playbook from the remote folder.
+    remote_wsl is the WSL path of remote/, inventory_wsl the WSL path of the inventory file."""
+    parts = ["ansible-playbook", "-i", inventory_wsl, playbook,
              "--forks", str(forks), "--limit", ",".join(targets)]
     if profile_wsl:
         parts += ["-e", "@" + profile_wsl]
     if extra_vars:
         parts += ["-e", json.dumps(extra_vars)]
-    return f"cd {shlex.quote(wsl_root + '/remote')} && " + " ".join(shlex.quote(p) for p in parts)
+    return f"cd {shlex.quote(remote_wsl)} && " + " ".join(shlex.quote(p) for p in parts)

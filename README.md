@@ -45,6 +45,7 @@ config/
   wslconfig_declined.txt  Only exists after you chose "never ask again" for WSL mirrored networking
   devices.yaml        Not read by the current code
 provisioning/         The Python modules (see the sections below)
+packaging/            Builds PiManager.exe and its installer (see section 9)
 remote/               Ansible playbooks: site.yml, packages.yml, transfer.yml, download.yml, remove.yml, pi_health.yml,
                       esp_list.yml, esp_flash.yml
 remote/files/         Files that playbooks copy to the Pis (pi_health_logger.py, esptool/ wheels)
@@ -311,6 +312,37 @@ It uses `.venv\Scripts\pythonw.exe` when a virtual environment exists, otherwise
 If something fails at start, an error dialog appears and the details go to `logs/crash.log`.
 The window resizes freely: pages scroll when it is small, the Pi cards reflow to the width of the window, and
 the lists grow when it is large.
+
+### Building PiManager.exe
+
+`packaging\build.bat` turns the app into a normal Windows program, so the PC that runs it needs no Python:
+
+1. Double-click `packaging\build.bat` (or run it from any folder). It creates `.venv` if needed, installs
+   PyInstaller into it and builds `dist\PiManager\PiManager.exe` (about 30 MB, with its `_internal` folder).
+2. If Inno Setup 6 is installed (`winget install JRSoftware.InnoSetup`), it also builds
+   `dist\PiManager-Setup-1.0.0.exe`: an installer with a Start menu entry, an optional desktop shortcut and an
+   uninstaller. Without Inno Setup you can copy the whole `dist\PiManager` folder instead.
+
+The exe works like `run.bat`: it asks for Administrator rights (UAC) and opens without a console.
+Where it keeps its files:
+
+| What | Run from source | PiManager.exe |
+| --- | --- | --- |
+| Playbooks (`remote/`), default package list | project folder | `_internal\` next to the exe (read-only) |
+| `.env`, `config/`, `logs/`, `generated/`, `downloads/` | project folder | `%LOCALAPPDATA%\PiManager\` |
+
+- Put an empty file `portable.txt` next to `PiManager.exe` to keep the data next to the exe instead
+  (for example on a USB stick).
+- The environment variable `PIMANAGER_HOME` overrides the data folder in both modes.
+- On the first start the exe copies the shipped `config/profile.yaml` into the data folder. Settings from an
+  existing project folder are not taken over: copy `.env` into `%LOCALAPPDATA%\PiManager\` once if you want them.
+- The exe replaces only Python. Raspberry Pi Imager 2.x, WSL2 with Ubuntu and Ansible, and the SSH key in
+  WSL are still needed (sections 1 and 2); the Setup check page tests them as before.
+- The exe is not code-signed, so Windows SmartScreen may show "Windows protected your PC" the first time.
+  Click **More info** and **Run anyway**.
+- The version number is in `packaging\version_info.txt` and `packaging\installer.iss`.
+- The installer installs for all users under Program Files and leaves `%LOCALAPPDATA%\PiManager` in place on
+  uninstall, so the settings survive a reinstall.
 
 ## 10. Settings page and Setup check
 
