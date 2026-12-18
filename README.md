@@ -12,7 +12,8 @@ It can:
 - install a health logger service (pi-health.service) on the Pis,
 - change hostname or IP address of a running Pi,
 - monitor RAM, CPU temperature, core voltage and power status, with CSV logging,
-- flash ESP32 boards that are connected to the Pis over USB (esptool runs on the Pis).
+- flash ESP32 boards that are connected to the Pis over USB (esptool runs on the Pis),
+- change the exposure of the RGB camera in `~/camera_config.json` on the Pis.
 
 ## Important scope and safety notes
 
@@ -47,7 +48,7 @@ config/
 provisioning/         The Python modules (see the sections below)
 packaging/            Builds PiManager.exe and its installer (see section 9)
 remote/               Ansible playbooks: site.yml, packages.yml, transfer.yml, download.yml, remove.yml, pi_health.yml,
-                      esp_list.yml, esp_flash.yml
+                      esp_list.yml, esp_flash.yml, camera_settings.yml
 remote/files/         Files that playbooks copy to the Pis (pi_health_logger.py, esptool/ wheels)
 downloads/            Created by the app: files downloaded from the Pis, one folder per Pi
 generated/            Created by the app: inventory.ini and the per-Pi cloud-init files
@@ -71,6 +72,7 @@ Modules in `provisioning/`:
 | `adopt.py`, `adopt_dialog.py`, `netscan.py`, `winssh.py` | Adding running Pis, network scan, diagnosis |
 | `metrics.py`, `monitor_tab.py` | Monitoring and CSV logging |
 | `esp_tab.py`, `esp_help.py` | ESP32 boards page (flashing the ESP32 boards on the Pis) and its help window |
+| `camera_page.py`, `camera_settings.py` | RGB camera page (exposure in `~/camera_config.json`) and reading those settings from the Pis |
 | `ui.py`, `devices_page.py`, `detail_page.py` | Sidebar and shared widgets, Devices page, Pi detail page |
 | `provision_page.py`, `activity_page.py` | Provision wizard, Activity page with the job history |
 | `ip_fields.py`, `help_tab.py`, `wslconfig.py`, `widgets.py`, `theme.py` | Settings fields, Setup check page, WSL setting, layout, light and dark theme |
@@ -136,6 +138,7 @@ The window has a sidebar on the left with these pages:
 | **Provision** | A wizard in four steps: image, access (user and SSH key), drives (give every USB drive a Pi name) and flash (type `ERASE` to confirm). |
 | **Files and packages** | Sub-tabs for browsing, sending, downloading and deleting files, the package lists, and services and time. |
 | **ESP32 boards** | Flash ESP32 boards that are plugged into the selected Pis. |
+| **RGB camera** | Read and change the exposure of the RGB camera on the selected Pis. |
 | **Monitor** | Temperature, RAM, voltage and power status per Pi, with summary tiles and CSV logging. |
 | **Activity** | Every job you ran (configure, flash, files, ...) with the result per Pi. **Retry failed Pis** runs the same job again on only the Pis that failed. |
 | **Settings** | The values from `.env`. |
@@ -545,7 +548,37 @@ Notes:
 - By hand on a Pi (after the app has run once on it): `ls -l /dev/serial/by-id/`, then
   `sudo PYTHONPATH=/opt/pimanager/esptool/lib python3 -m esptool --port /dev/ttyUSB0 chip_id`.
 
-## 16. Possible next implementation steps if I got time
+## 16. RGB camera page
+
+The camera client on the Pis (`rpi_client.py`) reads `~/camera_config.json` when it starts. The libcamera
+controls of the RGB camera (RPi NoIR) are under `cameras.rpi_noir.controls`, for example
+`{"ExposureValue": -1.0}`. The **RGB camera** page changes the exposure there without editing JSON by hand.
+
+1. **Current settings on the Pis**: **Read from the selected Pis** shows per Pi the exposure, any other camera
+   controls in the file, and which camera client service is running. When all Pis have the same exposure, the
+   slider is set to it.
+2. **Exposure**: the slider (or the number box) sets the exposure value (EV) from -4 to +4 in steps of 0.1. The
+   camera keeps adjusting itself to the light (auto exposure); EV shifts the brightness it aims for. Each step of
+   1.0 halves (-1) or doubles (+1) the brightness.
+3. **Save**: shows the exact block that is written. **Save and send to the selected Pis** runs
+   `remote/camera_settings.yml`, which on every Pi:
+   - changes only `ExposureValue`. The rest of the file and other controls stay as they are, in the same order.
+     The old file is kept next to it as `camera_config.json.<number>.<date>@<time>~`.
+   - restarts the camera client (`rpi-camera-client`, or `rpi_client` on some Pis) so it loads the new value.
+     This stops a capture or livestream for a few seconds. Only a client that is running is restarted, so
+     nothing starts a second client.
+   - waits until the client logs that the camera took the value (`vaste controls uit config`). The Pi fails in
+     the Activity page when the camera refused the value or did not confirm it within 40 seconds.
+
+   A Pi that already has the value is left alone: nothing is written and nothing is restarted.
+
+- Files: `provisioning/camera_page.py`, `provisioning/camera_settings.py` (reading), `remote/camera_settings.yml`.
+- Command line equivalent:
+  `cd remote && ansible-playbook -i ../generated/inventory.ini camera_settings.yml --limit pi-01 -e '{"rpi_controls": {"ExposureValue": -1.0}}'`
+- Undo: set the old value with the page, or copy the dated backup back over `camera_config.json` and restart
+  the camera client.
+
+## 17. Possible next implementation steps if I got time
 
 - Add a dry-run mode and preflight validation for every target before an Ansible run.
 - Add per-device progress bars for flashing and Ansible runs.

@@ -58,6 +58,7 @@ from provisioning.profile import ensure_profile, load_lists
 from provisioning.remote import build_command, to_wsl_path
 from provisioning.tools_tab import ToolsTab
 from provisioning.esp_tab import EspTab
+from provisioning.camera_page import CameraPage
 from provisioning.ip_fields import IpFields
 from provisioning.help_tab import HelpTab
 from provisioning.monitor_tab import MonitorTab
@@ -179,7 +180,8 @@ class ProvisionerApp(tk.Tk):
     # Layout and navigation
     # ------------------------------------------------------------------
     def _build(self):
-        self.sidebar = Sidebar(self, {"devices", "provision", "files", "esp", "monitor", "activity", "settings"})
+        self.sidebar = Sidebar(self, {"devices", "provision", "files", "esp", "camera", "monitor", "activity",
+                                     "settings"})
         self.sidebar.pack(side="left", fill="y")
         main = ttk.Frame(self)
         main.pack(side="left", fill="both", expand=True)
@@ -190,7 +192,8 @@ class ProvisionerApp(tk.Tk):
         ttk.Label(footer, textvariable=self.status, style="Muted.TLabel").pack(side="left")
         ttk.Label(footer, textvariable=self.admin_text, style="Warn.TLabel").pack(side="right")
 
-        for key in ("devices", "detail", "provision", "files", "esp", "monitor", "activity", "settings", "setup"):
+        for key in ("devices", "detail", "provision", "files", "esp", "camera", "monitor", "activity", "settings",
+                    "setup"):
             page = ScrollFrame(self.content, padding=(28, 24, 28, 24))
             self.pages[key] = page
             self.scroll_frames.append(page)
@@ -202,6 +205,7 @@ class ProvisionerApp(tk.Tk):
         self.provision = ProvisionPage(self, self.pages["provision"].body)
         self.tools = ToolsTab(self, self.pages["files"].body, PROFILE_PATH)
         self.esp = EspTab(self, self.pages["esp"].body)
+        self.camera = CameraPage(self, self.pages["camera"].body)
         self.monitor = MonitorTab(self, self.pages["monitor"].body, LOG_DIR / "metrics")
         self._build_settings_page()
         self.help = HelpTab(self, self.pages["setup"].body, is_admin, str(REMOTE_DIR))
@@ -1067,6 +1071,7 @@ class ProvisionerApp(tk.Tk):
             self.devices.rebuild()
             self.tools.rebuild_targets()
             self.esp.rebuild_targets()
+            self.camera.rebuild_targets()
             self.monitor.rebuild()
             self._notify_selection()
             self.header_text.set(self._header_label())
@@ -1213,6 +1218,8 @@ class ProvisionerApp(tk.Tk):
                 self._metrics_to_pi(name, sample)
         elif kind == "setupcheck":
             self.help.show_checks(value)
+        elif kind == "camera":
+            self.camera.show_read(*value)
         elif kind == "folders":
             self.tools.show_folders(*value)
         elif kind == "scanerr":
