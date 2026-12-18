@@ -4,6 +4,12 @@ rem Run from anywhere: build.bat changes to the project folder itself.
 setlocal
 cd /d "%~dp0.."
 
+rem A running PiManager.exe locks its files in dist\PiManager, and the build would stop halfway.
+tasklist /FI "IMAGENAME eq PiManager.exe" 2>nul | "%SystemRoot%\System32\find.exe" /I "PiManager.exe" >nul && (
+    echo PiManager.exe is running. Close it first, then run build.bat again.
+    goto :error
+)
+
 set PY=.venv\Scripts\python.exe
 if not exist "%PY%" (
     echo Creating .venv ...
@@ -20,6 +26,8 @@ if not defined TK_LIBRARY for /d %%D in ("%PYBASE%\tcl\tk8.*" "%PYBASE%\tcl\tk9.
 
 "%PY%" -m PyInstaller --noconfirm --clean --distpath dist --workpath build packaging\PiManager.spec || goto :error
 echo.
+rem The build folder only holds PyInstaller's intermediate files (its PiManager.exe there does not run).
+rmdir /s /q build 2>nul
 echo Built: dist\PiManager\PiManager.exe
 
 set ISCC=

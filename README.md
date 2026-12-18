@@ -47,6 +47,7 @@ config/
   devices.yaml        Not read by the current code
 provisioning/         The Python modules (see the sections below)
 packaging/            Builds PiManager.exe and its installer (see section 9)
+dist/                 Created by packaging\build.bat: dist/PiManager/PiManager.exe (see section 9)
 remote/               Ansible playbooks: site.yml, packages.yml, transfer.yml, download.yml, remove.yml, pi_health.yml,
                       esp_list.yml, esp_flash.yml, camera_settings.yml
 remote/files/         Files that playbooks copy to the Pis (pi_health_logger.py, esptool/ wheels)
@@ -316,18 +317,37 @@ If something fails at start, an error dialog appears and the details go to `logs
 The window resizes freely: pages scroll when it is small, the Pi cards reflow to the width of the window, and
 the lists grow when it is large.
 
-### Building PiManager.exe
+### PiManager.exe (the app as a Windows program)
 
-`packaging\build.bat` turns the app into a normal Windows program, so the PC that runs it needs no Python:
+The app can also be built into a normal Windows program, so the PC that runs it needs no Python.
 
-1. Double-click `packaging\build.bat` (or run it from any folder). It creates `.venv` if needed, installs
-   PyInstaller into it and builds `dist\PiManager\PiManager.exe` (about 30 MB, with its `_internal` folder).
-2. If Inno Setup 6 is installed (`winget install JRSoftware.InnoSetup`), it also builds
-   `dist\PiManager-Setup-1.0.0.exe`: an installer with a Start menu entry, an optional desktop shortcut and an
-   uninstaller. Without Inno Setup you can copy the whole `dist\PiManager` folder instead.
+**Where to find the exe:** `dist\PiManager\PiManager.exe` in the project folder. Double-click it and click
+**Yes** on the UAC prompt. The `_internal` folder next to it belongs to the exe: to use the app on another PC,
+copy the whole `dist\PiManager` folder (or use the installer, see below), not only the exe.
+The `build\` folder that may appear during a build holds intermediate files: its `PiManager.exe` does not run
+("Failed to load Python DLL"). `build.bat` deletes that folder after a successful build.
 
-The exe works like `run.bat`: it asks for Administrator rights (UAC) and opens without a console.
-Where it keeps its files:
+**Build a new version** (after you or someone else changed the code):
+
+1. Get the newest code: `git pull` on the branch you want to build (usually `main`).
+2. Close PiManager.exe if it is open. Windows cannot replace the files of a running program.
+3. Optional: raise the version number. It is in two files, keep them the same:
+   - `packaging\version_info.txt`: `filevers`, `prodvers`, `FileVersion` and `ProductVersion`
+     (shown in Explorer > Properties > Details),
+   - `packaging\installer.iss`: `#define AppVersion` (the installer's file name and the version in
+     Settings > Apps).
+4. Double-click `packaging\build.bat` (or run it from any folder). It takes about a minute. It creates `.venv`
+   if needed, installs PyInstaller into it, and replaces `dist\PiManager\` with the new build. The last lines
+   say `Built: dist\PiManager\PiManager.exe`, or `Build failed.`
+5. If Inno Setup 6 is installed (`winget install JRSoftware.InnoSetup`), it also builds the installer
+   `dist\PiManager-Setup-<version>.exe`, with a Start menu entry and an uninstaller. Its last page asks whether
+   to put a shortcut on the desktop (and whether to start the app). Without Inno Setup that step is skipped and the `dist\PiManager` folder is all you need.
+
+Your settings are not in `dist\`, so a rebuild or reinstall keeps them (see the table below).
+`build\` and `dist\` are in `.gitignore`: commit the code, not the exe.
+
+**How the exe differs from run.bat:** it works the same (UAC prompt, no console), but it keeps its files
+elsewhere:
 
 | What | Run from source | PiManager.exe |
 | --- | --- | --- |
@@ -339,13 +359,15 @@ Where it keeps its files:
 - The environment variable `PIMANAGER_HOME` overrides the data folder in both modes.
 - On the first start the exe copies the shipped `config/profile.yaml` into the data folder. Settings from an
   existing project folder are not taken over: copy `.env` into `%LOCALAPPDATA%\PiManager\` once if you want them.
+  After that the exe and `run.bat` each have their own `.env`.
 - The exe replaces only Python. Raspberry Pi Imager 2.x, WSL2 with Ubuntu and Ansible, and the SSH key in
   WSL are still needed (sections 1 and 2); the Setup check page tests them as before.
 - The exe is not code-signed, so Windows SmartScreen may show "Windows protected your PC" the first time.
   Click **More info** and **Run anyway**.
-- The version number is in `packaging\version_info.txt` and `packaging\installer.iss`.
 - The installer installs for all users under Program Files and leaves `%LOCALAPPDATA%\PiManager` in place on
   uninstall, so the settings survive a reinstall.
+- The build files are in `packaging\`: `PiManager.spec` (what goes into the exe), `build.bat`,
+  `installer.iss` and `version_info.txt`.
 
 ## 10. Settings page and Setup check
 
