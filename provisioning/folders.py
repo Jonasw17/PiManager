@@ -7,10 +7,9 @@ import posixpath
 import shlex
 import time
 
-from pathlib import Path
-from . import ssh_test
+from . import paths, ssh_test
 
-_TRACE = Path(__file__).resolve().parent.parent / "logs" / "folders-debug.log"
+_TRACE = paths.LOG_DIR / "folders-debug.log"
 
 SCRIPT = r"""shopt -s nullglob
 cd __PATH__ 2>/dev/null || { echo "ERROR: cannot open that folder (does it exist?)"; exit 1; }
@@ -29,7 +28,7 @@ echo END
 
 def _trace(msg):
     try:
-        _TRACE.parent.mkdir(exist_ok=True)
+        _TRACE.parent.mkdir(parents=True, exist_ok=True)
         with _TRACE.open("a", encoding="ascii", errors="replace") as handle:
             handle.write(time.strftime("%H:%M:%S ") + msg + "\n")
     except OSError:

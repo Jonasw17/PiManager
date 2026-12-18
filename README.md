@@ -46,6 +46,7 @@ config/
   wslconfig_declined.txt  Only exists after you chose "never ask again" for WSL mirrored networking
   devices.yaml        Not read by the current code
 provisioning/         The Python modules (see the sections below)
+packaging/            Builds PiManager.exe and its installer (see section 9)
 remote/               Ansible playbooks: site.yml, packages.yml, transfer.yml, download.yml, remove.yml, pi_health.yml,
                       esp_list.yml, esp_flash.yml, camera_settings.yml
 remote/files/         Files that playbooks copy to the Pis (pi_health_logger.py, esptool/ wheels)
@@ -315,6 +316,37 @@ If something fails at start, an error dialog appears and the details go to `logs
 The window resizes freely: pages scroll when it is small, the Pi cards reflow to the width of the window, and
 the lists grow when it is large.
 
+### Building PiManager.exe
+
+`packaging\build.bat` turns the app into a normal Windows program, so the PC that runs it needs no Python:
+
+1. Double-click `packaging\build.bat` (or run it from any folder). It creates `.venv` if needed, installs
+   PyInstaller into it and builds `dist\PiManager\PiManager.exe` (about 30 MB, with its `_internal` folder).
+2. If Inno Setup 6 is installed (`winget install JRSoftware.InnoSetup`), it also builds
+   `dist\PiManager-Setup-1.0.0.exe`: an installer with a Start menu entry, an optional desktop shortcut and an
+   uninstaller. Without Inno Setup you can copy the whole `dist\PiManager` folder instead.
+
+The exe works like `run.bat`: it asks for Administrator rights (UAC) and opens without a console.
+Where it keeps its files:
+
+| What | Run from source | PiManager.exe |
+| --- | --- | --- |
+| Playbooks (`remote/`), default package list | project folder | `_internal\` next to the exe (read-only) |
+| `.env`, `config/`, `logs/`, `generated/`, `downloads/` | project folder | `%LOCALAPPDATA%\PiManager\` |
+
+- Put an empty file `portable.txt` next to `PiManager.exe` to keep the data next to the exe instead
+  (for example on a USB stick).
+- The environment variable `PIMANAGER_HOME` overrides the data folder in both modes.
+- On the first start the exe copies the shipped `config/profile.yaml` into the data folder. Settings from an
+  existing project folder are not taken over: copy `.env` into `%LOCALAPPDATA%\PiManager\` once if you want them.
+- The exe replaces only Python. Raspberry Pi Imager 2.x, WSL2 with Ubuntu and Ansible, and the SSH key in
+  WSL are still needed (sections 1 and 2); the Setup check page tests them as before.
+- The exe is not code-signed, so Windows SmartScreen may show "Windows protected your PC" the first time.
+  Click **More info** and **Run anyway**.
+- The version number is in `packaging\version_info.txt` and `packaging\installer.iss`.
+- The installer installs for all users under Program Files and leaves `%LOCALAPPDATA%\PiManager` in place on
+  uninstall, so the settings survive a reinstall.
+
 ## 10. Settings page and Setup check
 
 - The Settings page is grouped into sections: Account and SSH, Raspberry Pis, Static IP defaults and
@@ -519,32 +551,49 @@ Notes:
 ## 16. RGB camera page
 
 The camera client on the Pis (`rpi_client.py`) reads `~/camera_config.json` when it starts. The libcamera
-controls of the RGB camera (RPi NoIR) are under `cameras.rpi_noir.controls`, for example
-`{"ExposureValue": -1.0}`. The **RGB camera** page changes the exposure there without editing JSON by hand.
+controls of the RGB camera (RPi NoIR) are under `cameras.rpi_noir.controls`. The **RGB camera** page changes
+them without editing JSON by hand. It has two modes:
 
-1. **Current settings on the Pis**: **Read from the selected Pis** shows per Pi the exposure, any other camera
-   controls in the file, and which camera client service is running. When all Pis have the same exposure, the
-   slider is set to it.
-2. **Exposure**: the slider (or the number box) sets the exposure value (EV) from -4 to +4 in steps of 0.1. The
-   camera keeps adjusting itself to the light (auto exposure); EV shifts the brightness it aims for. Each step of
-   1.0 halves (-1) or doubles (+1) the brightness.
-3. **Save**: shows the exact block that is written. **Save and send to the selected Pis** runs
-   `remote/camera_settings.yml`, which on every Pi:
-   - changes only `ExposureValue`. The rest of the file and other controls stay as they are, in the same order.
-     The old file is kept next to it as `camera_config.json.<number>.<date>@<time>~`.
-   - restarts the camera client (`rpi-camera-client`, or `rpi_client` on some Pis) so it loads the new value.
+- **Fixed** (the setting on all Pis since 18 Dec 2026): auto exposure and auto white balance are off, and every
+  camera uses the same exposure time, gain and colour gains:
+  `{"AeEnable": false, "ExposureTime": 40000, "AnalogueGain": 5.0, "AwbEnable": false, "ColourGains": [0.82, 2.0]}`.
+  The same surface then looks the same in every camera. With auto exposure, cameras that see more bright floor
+  came out up to 3x darker than cameras that see more curtain, and a person filling the frame changed it again.
+  The brightness no longer follows the light, so set it again when the lamps change.
+- **Auto**: every camera measures the light itself; `ExposureValue` (EV) shifts the brightness it aims for.
+  EV does nothing while auto exposure is off.
+
+1. **Current settings on the Pis**: **Read from the selected Pis** shows per Pi the mode and exposure, the white
+   balance, any other camera controls in the file, and which camera client service is running. When all Pis
+   have the same settings, the page is set to them.
+2. **Exposure**: pick the mode, then the brightness with the slider or the number box, in steps of 0.1. Each
+   step of 1.0 halves (-1) or doubles (+1) the brightness.
+   - Fixed: from -4 to +1 stops. 0 = 40 ms x gain 5.0. The exposure time stays at 40 ms (the camera runs at
+     47 ms a frame, and a longer time blurs people who move) and only the gain changes, from 1.0 at -2.3 to 10.0
+     at +1. Darker than -2.3 shortens the time. The line under the slider shows the time and gain. Lower it when
+     shoulders, chest or other skin come out white. The white balance boxes set the red and blue colour gains
+     (default 0.82 / 2.0, the median of what auto white balance chose).
+   - Auto: EV from -4 to +4.
+3. **Save**: shows the exact block that is written, and which controls of the other mode are removed.
+   **Save and send to the selected Pis** runs `remote/camera_settings.yml`, which on every Pi:
+   - checks the values (EV -8..8, exposure time 100..100000 us, gain 1..16, colour gains 0.1..8, true/false for
+     `AeEnable`/`AwbEnable`).
+   - sets these controls and removes the ones of the other mode. The rest of the file and other controls stay
+     as they are, in the same order. The old file is kept next to it as `camera_config.json.<number>.<date>@<time>~`.
+   - restarts the camera client (`rpi-camera-client`, or `rpi_client` on some Pis) so it loads the new values.
      This stops a capture or livestream for a few seconds. Only a client that is running is restarted, so
      nothing starts a second client.
-   - waits until the client logs that the camera took the value (`vaste controls uit config`). The Pi fails in
-     the Activity page when the camera refused the value or did not confirm it within 40 seconds.
+   - waits until the client logs that the camera took the values (`vaste controls uit config`). The Pi fails in
+     the Activity page when the camera refused them or did not confirm them within 40 seconds.
 
-   A Pi that already has the value is left alone: nothing is written and nothing is restarted.
+   A Pi that already has these values is left alone: nothing is written and nothing is restarted.
 
-- Files: `provisioning/camera_page.py`, `provisioning/camera_settings.py` (reading), `remote/camera_settings.yml`.
-- Command line equivalent:
-  `cd remote && ansible-playbook -i ../generated/inventory.ini camera_settings.yml --limit pi-01 -e '{"rpi_controls": {"ExposureValue": -1.0}}'`
-- Undo: set the old value with the page, or copy the dated backup back over `camera_config.json` and restart
-  the camera client.
+- Files: `provisioning/camera_page.py`, `provisioning/camera_settings.py` (reading, and the stops to
+  time/gain conversion), `remote/camera_settings.yml`.
+- Command line equivalent (fixed, 1 stop darker):
+  `cd remote && ansible-playbook -i ../generated/inventory.ini camera_settings.yml --limit pi-01 -e '{"rpi_controls": {"AeEnable": false, "ExposureTime": 40000, "AnalogueGain": 2.5, "AwbEnable": false, "ColourGains": [0.82, 2.0]}, "rpi_remove_controls": ["ExposureValue"]}'`
+- Undo: set the old values with the page, or copy the dated backup back over `camera_config.json` and restart
+  the camera client. The settings from before the fixed exposure are in `~/camera_config.json.bak-before-fixed-exposure`.
 
 ## 17. Possible next implementation steps if I got time
 

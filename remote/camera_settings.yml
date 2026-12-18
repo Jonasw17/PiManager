@@ -1,12 +1,16 @@
 ---
 # Writes RGB camera settings (libcamera controls) into ~/camera_config.json on every Pi, under
 # cameras.rpi_noir.controls, and restarts the camera client, which reads them only when it starts.
-# Only the controls passed in change: the rest of the file, and other controls, stay as they are.
+# Only the controls passed in change (and the ones listed to remove): the rest of the file, and other
+# controls, stay as they are.
 # A Pi that already has these values is left alone (no write, no restart).
 # Only a camera client that is running is restarted: starting a stopped one could run two clients
 # (rpi-21 has both service names).
 # Variables passed in by the app:
-#   rpi_controls   the controls to set, for example {"ExposureValue": -1.0}
+#   rpi_controls          the controls to set, for example {"ExposureValue": -1.0} (auto exposure) or
+#                         {"AeEnable": false, "ExposureTime": 40000, "AnalogueGain": 5.0,
+#                          "AwbEnable": false, "ColourGains": [0.82, 2.0]} (fixed)
+#   rpi_remove_controls   control names to remove, e.g. the fixed ones when switching back to auto
 - name: Set the RGB camera settings on the Pis
   hosts: raspberry_pis
   become: true
@@ -14,6 +18,7 @@
 
   vars:
     rpi_controls: {}
+    rpi_remove_controls: []
     camera_config: "/home/{{ ansible_user }}/camera_config.json"
     # The camera client's service name differs per Pi
     camera_services: [rpi-camera-client, rpi_client]
@@ -23,9 +28,25 @@
       ansible.builtin.assert:
         that:
           - rpi_controls is mapping
-          - rpi_controls | length > 0
+          - rpi_remove_controls is sequence and rpi_remove_controls is not string
+          - rpi_remove_controls | reject('string') | list | length == 0
+          - rpi_controls | length > 0 or rpi_remove_controls | length > 0
+          - rpi_controls.keys() | intersect(rpi_remove_controls) | length == 0
           - "'ExposureValue' not in rpi_controls or (rpi_controls.ExposureValue is number
+             and rpi_controls.ExposureValue is not boolean
              and rpi_controls.ExposureValue >= -8 and rpi_controls.ExposureValue <= 8)"
+          - "'ExposureTime' not in rpi_controls or (rpi_controls.ExposureTime is integer
+             and rpi_controls.ExposureTime is not boolean
+             and rpi_controls.ExposureTime >= 100 and rpi_controls.ExposureTime <= 100000)"
+          - "'AnalogueGain' not in rpi_controls or (rpi_controls.AnalogueGain is number
+             and rpi_controls.AnalogueGain is not boolean
+             and rpi_controls.AnalogueGain >= 1 and rpi_controls.AnalogueGain <= 16)"
+          - "'AeEnable' not in rpi_controls or rpi_controls.AeEnable is boolean"
+          - "'AwbEnable' not in rpi_controls or rpi_controls.AwbEnable is boolean"
+          - "'ColourGains' not in rpi_controls or (rpi_controls.ColourGains is sequence
+             and rpi_controls.ColourGains is not string and rpi_controls.ColourGains | length == 2
+             and rpi_controls.ColourGains | reject('number') | list | length == 0
+             and rpi_controls.ColourGains | min >= 0.1 and rpi_controls.ColourGains | max <= 8)"
         fail_msg: "Invalid camera settings: {{ rpi_controls }}"
         quiet: true
 
@@ -49,15 +70,20 @@
     - name: Work out the new controls
       ansible.builtin.set_fact:
         old_controls: "{{ cam_cfg.cameras.rpi_noir.controls | default({}, true) }}"
-        new_controls: "{{ cam_cfg.cameras.rpi_noir.controls | default({}, true) | combine(rpi_controls) }}"
+        new_controls: "{{ cam_cfg.cameras.rpi_noir.controls | default({}, true) | dict2items
+                          | rejectattr('key', 'in', rpi_remove_controls) | items2dict
+                          | combine(rpi_controls) }}"
 
     # The key order of the file is kept; a dated backup of the old file is kept next to it.
+    # The controls dict is replaced as a whole (not merged recursively), so removed controls go away.
     - name: Write the new controls
       when: new_controls != old_controls
+      vars:
+        new_rpi: "{{ cam_cfg.cameras.rpi_noir | combine({'controls': new_controls}) }}"
+        new_cameras: "{{ cam_cfg.cameras | combine({'rpi_noir': new_rpi}) }}"
       ansible.builtin.copy:
         dest: "{{ camera_config }}"
-        content: "{{ cam_cfg | combine({'cameras': {'rpi_noir': {'controls': new_controls}}}, recursive=True)
-                     | to_nice_json(indent=2, sort_keys=False) }}\n"
+        content: "{{ cam_cfg | combine({'cameras': new_cameras}) | to_nice_json(indent=2, sort_keys=False) }}\n"
         owner: "{{ ansible_user }}"
         group: "{{ ansible_user }}"
         mode: "0664"

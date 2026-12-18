@@ -14,9 +14,8 @@ import subprocess
 import time
 import threading
 
-from pathlib import Path
 
-from . import netconfig, netscan, ssh_test, winssh
+from . import netconfig, netscan, paths, ssh_test, winssh
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -41,12 +40,12 @@ echo KEYOK
 
 _SSHPASS_LOCK = threading.Lock()
 
-_TRACE = Path(__file__).resolve().parent.parent / "logs" / "connect-debug.log"
+_TRACE = paths.LOG_DIR / "connect-debug.log"
 
 
 def _trace(msg):
     try:
-        _TRACE.parent.mkdir(exist_ok=True)
+        _TRACE.parent.mkdir(parents=True, exist_ok=True)
         with _TRACE.open("a", encoding="ascii", errors="replace") as handle:
             handle.write(time.strftime("%H:%M:%S ") + msg + "\n")
     except OSError:

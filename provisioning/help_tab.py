@@ -29,8 +29,8 @@ GUIDE = [
         ("p", "Install Python 3.11 or newer and Raspberry Pi Imager 2.x (older Imager versions do not "
               "understand the cloud-init format used by current images). Download a Raspberry Pi OS Lite "
               "64-bit image for the Pi 4."),
-        ("p", "Start the app with run.bat. Flashing needs Administrator rights, so Windows shows a UAC "
-              "prompt. The status bar warns you when the app is not elevated."),
+        ("p", "Start the app with run.bat or PiManager.exe. Flashing needs Administrator rights, so Windows "
+              "shows a UAC prompt. The status bar warns you when the app is not elevated."),
     ]),
     ("3. Set up WSL and Ansible", [
         ("p", "Open PowerShell as Administrator and install Ubuntu. Restart Windows if asked, then open "
@@ -100,7 +100,7 @@ GUIDE = [
               "with no DHCP server gets no normal address, and the app cannot reach 169.254.x.x addresses. Turn on "
               "Internet Connection Sharing for the Ethernet adapter, or use your router."),
         ("p", "No USB drives listed: start the app as Administrator and check Get-Disk in PowerShell."),
-        ("p", "WinError 740 when flashing: the app is not elevated. Start it with run.bat."),
+        ("p", "WinError 740 when flashing: the app is not elevated. Start it with run.bat or PiManager.exe."),
         ("p", "Port 22 not reachable: Pi is off, still booting, has another IP, or SSH is not running."),
         ("p", "Key rejected: the Pi was flashed with a different public key. Flash again with the key "
               "shown on Settings."),
@@ -111,14 +111,14 @@ GUIDE = [
 ]
 
 
-def run_checks(settings, imager_path: str, admin: bool, root: str) -> list:
+def run_checks(settings, imager_path: str, admin: bool, remote_dir: str) -> list:
     """Return [(check, 'OK' | 'PROBLEM' | 'SKIPPED', detail)]. Runs WSL commands, so call from a thread."""
     rows = []
 
     def add(name, ok, detail=""):
         rows.append((name, "OK" if ok else "PROBLEM", detail))
 
-    add(CHECK_NAMES[0], admin, "" if admin else "Start the app with run.bat (UAC prompt).")
+    add(CHECK_NAMES[0], admin, "" if admin else "Start the app with run.bat or PiManager.exe (UAC prompt).")
     imager = find_imager(imager_path or None)
     add(CHECK_NAMES[1], bool(imager), imager or "Not found. Install Imager 2.x or set its path in Settings.")
 
@@ -149,7 +149,7 @@ def run_checks(settings, imager_path: str, admin: bool, root: str) -> list:
                      "Installed" if rc == 0 else "Only needed for Add existing Pi with a password: "
                      "sudo apt install sshpass -y"))
         try:
-            site = to_wsl_path(root) + "/remote/site.yml"
+            site = to_wsl_path(remote_dir) + "/site.yml"
             rc, out = ssh_test.run_wsl(distro, f"test -f {shlex.quote(site)} && echo path-ok", 20)
             add(CHECK_NAMES[7], "path-ok" in out,
                 "Ansible can see the playbooks" if "path-ok" in out else "WSL cannot open " + site)

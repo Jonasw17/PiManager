@@ -1,0 +1,15 @@
+# Windows version resource for PiManager.exe (shown in Explorer > Properties > Details).
+VSVersionInfo(
+  ffi=FixedFileInfo(filevers=(1, 0, 0, 0), prodvers=(1, 0, 0, 0), mask=0x3f, flags=0x0,
+                    OS=0x40004, fileType=0x1, subtype=0x0, date=(0, 0)),
+  kids=[
+    StringFileInfo([StringTable('040904B0', [
+      StringStruct('FileDescription', 'Raspberry Pi Provisioning Manager'),
+      StringStruct('FileVersion', '1.0.0'),
+      StringStruct('InternalName', 'PiManager'),
+      StringStruct('OriginalFilename', 'PiManager.exe'),
+      StringStruct('ProductName', 'Raspberry Pi Provisioning Manager'),
+      StringStruct('ProductVersion', '1.0.0')])]),
+    VarFileInfo([VarStruct('Translation', [1033, 1200])])
+  ]
+)

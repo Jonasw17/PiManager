@@ -9,12 +9,12 @@ from provisioning.config import update_env_file, TIMEZONE_RE, ENV_FILE
 from tkinter import ttk, filedialog, messagebox, simpledialog
 from pathlib import Path
 from datetime import datetime
-from provisioning import folders
+from provisioning import folders, paths
 from provisioning.profile import load_lists, save_lists, parse_names, ensure_profile
 from provisioning.remote import to_wsl_path
 from provisioning.ui import page_header, card, tree_box, TargetChips
 
-DOWNLOAD_DIR = Path(__file__).resolve().parent.parent / "downloads"
+DOWNLOAD_DIR = paths.DOWNLOAD_DIR
 # Pseudo file systems that tar cannot (or should not) pack.
 BLOCKED_DOWNLOAD_ROOTS = ("proc", "sys", "dev", "run")
 

@@ -9,9 +9,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from provisioning.ssh_test import bind_opt
+from provisioning import paths
 
-ROOT = Path(__file__).resolve().parent.parent
-ENV_FILE = ROOT / ".env"
+ROOT = paths.DATA_DIR
+ENV_FILE = paths.ENV_PATH
 TEMP_PIS = []
 
 VALID_KEY_PREFIXES = ("ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-")
