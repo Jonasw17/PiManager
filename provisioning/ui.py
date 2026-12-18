@@ -8,7 +8,7 @@ from provisioning.theme import FONT
 
 # Sidebar entries: page key -> label.
 NAV = [("devices", "Devices"), ("provision", "Provision"), ("files", "Files and packages"),
-       ("esp", "ESP32 boards"), ("monitor", "Monitor"), ("activity", "Activity"),
+       ("esp", "ESP32 boards"), ("camera", "RGB camera"), ("monitor", "Monitor"), ("activity", "Activity"),
        ("settings", "Settings")]
 
 
