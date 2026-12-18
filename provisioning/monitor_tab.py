@@ -8,7 +8,8 @@ from tkinter import ttk, messagebox
 from pathlib import Path
 
 from provisioning import metrics
-from provisioning.ui import page_header, card
+from provisioning.log_viewer import LogViewer
+from provisioning.ui import page_header, card, fit_columns, CellTip, select_all_key, wrap_to_width
 
 MIN_INTERVAL, MAX_INTERVAL = 10, 3600
 
@@ -26,6 +27,7 @@ class MonitorTab:
         self._last_sev = {}
         self._last_row = {}
         self._logged_bad = {}
+        self.viewer = None
         self._build()
         self.rebuild()
 
@@ -53,14 +55,15 @@ class MonitorTab:
             ttk.Label(t, text=label, style="Small.TLabel").pack(anchor="w")
             value = ttk.Label(t, text="-", style="Big.TLabel")
             value.pack(anchor="w")
-            sub = ttk.Label(t, text="no readings yet", style="Small.TLabel")
-            sub.pack(anchor="w")
+            sub = ttk.Label(t, text="no readings yet", style="Small.TLabel", wraplength=200)
+            sub.pack(anchor="w", fill="x")
+            wrap_to_width(sub, t, margin=30, minimum=80)
             self.tiles[label] = (value, sub)
 
         cols = ("pi", "time", "ram", "temp", "volts", "power", "status")
         box = ttk.Frame(f)
         box.pack(fill="both", expand=True, pady=4)
-        self.tree = ttk.Treeview(box, columns=cols, show="headings", height=7, selectmode="browse")
+        self.tree = ttk.Treeview(box, columns=cols, show="headings", height=7, selectmode="extended")
         for col, label, width, stretch in (("pi", "Pi", 70, False), ("time", "Last reading", 140, False),
                                            ("ram", "RAM used", 170, False), ("temp", "Temp", 70, False),
                                            ("volts", "Core volt", 80, False), ("power", "Power status", 220, True),
@@ -71,20 +74,27 @@ class MonitorTab:
         self.tree.configure(yscrollcommand=bar.set)
         bar.pack(side="right", fill="y")
         self.tree.pack(side="left", fill="both", expand=True)
+        fit_columns(self.tree, stretch="power")
+        CellTip(self.tree)
+        select_all_key(self.tree)
 
         row = ttk.Frame(f)
         row.pack(fill="x", pady=(10, 0))
         ttk.Button(row, text="Read selected Pis", command=lambda: self.read_now(True)).pack(side="left")
         ttk.Button(row, text="Open log folder", command=self.open_folder).pack(side="right")
-        ttk.Button(row, text="Open log of the highlighted row", command=self.open_selected_log).pack(
+        ttk.Button(row, text="View logs", command=self.open_viewer).pack(
+            side="right", padx=(8, 0))
+        ttk.Button(row, text="Open selected log", command=self.open_selected_log).pack(
             side="right", padx=8)
 
-        ttk.Label(f, text="Core volt is the voltage of the Pi's own processor, normally around 0.8 to 1.0 V. The Pi 4 "
+        info = ttk.Label(f, text="Ctrl-click or Shift-click to select several rows, Ctrl+A for all. Core volt is the voltage of the Pi's own processor, normally around 0.8 to 1.0 V. The Pi 4 "
                           "has no sensor for the 5 V power input. The Power status column shows what the Pi itself "
                           "reports: under-voltage (weak power supply or cable), frequency capping and throttling, "
                           "both right now and since the last boot. Temperatures from 70 C are shown in orange, "
                           "from 80 C in red (the Pi starts to throttle there).",
-                  style="Muted.TLabel", wraplength=900).pack(anchor="w", pady=(6, 0))
+                  style="Muted.TLabel", wraplength=900)
+        info.pack(anchor="w", fill="x", pady=(6, 0))
+        wrap_to_width(info, f, margin=16)
 
     # ------------------------------------------------------------------
     def rebuild(self):
@@ -94,15 +104,21 @@ class MonitorTab:
         for name in self.app.device_names:
             values = self._last_row.get(name, (name, "", "", "", "", "", ""))
             self.tree.insert("", "end", iid=name, values=values, tags=(self._last_sev.get(name, ""),))
+        self.tree.fit()
 
     def _targets(self, selected_only):
-        names = self.app.selected_names() if selected_only else list(self.app.device_names)
+        """Rows selected in the table here, otherwise the Pis selected on the Devices page."""
+        if selected_only:
+            names = list(self.tree.selection()) or self.app.selected_names()
+        else:
+            names = list(self.app.device_names)
         return [n for n in names if n in self.app.device_names]
 
     def read_now(self, selected_only):
         names = self._targets(selected_only)
         if not names:
-            messagebox.showinfo("Select a Pi", "Select one or more Pis on the Devices page first.")
+            messagebox.showinfo("Select a Pi", "Select one or more rows in the table (Ctrl-click or Shift-click "
+                                               "for several), or Pis on the Devices page.")
             return
         self.read_names(names)
 
@@ -168,6 +184,7 @@ class MonitorTab:
         self._last_row[name] = values
         if self.tree.exists(name):
             self.tree.item(name, values=values, tags=(sev,))
+            self.tree.fit()
         self._last_sev[name] = sev
         self._samples[name] = sample
         self._update_tiles()
@@ -205,11 +222,27 @@ class MonitorTab:
 
     def open_selected_log(self):
         sel = self.tree.selection()
-        if len(sel) != 1:
+        if not sel:
             messagebox.showinfo("Select a Pi", "Click one row in the table first.")
+            return
+        if len(sel) > 1:
+            self.open_viewer()      # several rows: compare them in the log viewer
             return
         path = self.log_dir / f"{sel[0]}.csv"
         if path.is_file():
             os.startfile(path)
         else:
             messagebox.showinfo("No log yet", f"There is no log file for {sel[0]} yet. Start logging first.")
+
+    def open_viewer(self):
+        """The log viewer window: the rows selected here when there are two or more, otherwise every logged Pi."""
+        sel = list(self.tree.selection())
+        select = sel if len(sel) > 1 else None
+        if self.viewer is not None and self.viewer.alive:
+            self.viewer.show(select=select or self.viewer.pis.get_children())
+        else:
+            self.viewer = LogViewer(self.app, self.log_dir, select=select)
+
+    def retheme(self):
+        if self.viewer is not None and self.viewer.alive:
+            self.viewer.retheme()

@@ -133,3 +133,75 @@ def append_csv(folder: Path, name: str, ip: str, sample: dict) -> Path:
 
 def _s(value) -> str:
     return "" if value is None else str(value)
+
+
+# ----------------------------------------------------------------------
+# Reading the logs back (the log viewer)
+
+def _num(text, kind=float):
+    try:
+        return kind(text) if text not in (None, "") else None
+    except ValueError:
+        return None
+
+
+def row_to_sample(row: dict) -> dict | None:
+    """Turn one CSV row back into a sample dict (see failed()), with 'dt' (datetime) added.
+    Returns None for a row without a readable timestamp."""
+    from datetime import datetime
+    try:
+        dt = datetime.strptime((row.get("timestamp") or "").strip(), "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+    status = row.get("status") or ""
+    sample = failed(status)
+    sample["time"] = row["timestamp"].strip()
+    sample["dt"] = dt
+    sample["ip"] = row.get("ip") or ""
+    sample["ram_used"] = _num(row.get("ram_used_mb"), int)
+    sample["ram_total"] = _num(row.get("ram_total_mb"), int)
+    sample["ram_pct"] = _num(row.get("ram_percent"))
+    sample["temp"] = _num(row.get("temp_c"))
+    sample["volts"] = _num(row.get("core_volts"))
+    thr = (row.get("throttled") or "").strip()
+    sample["throttled"] = thr
+    if thr:
+        try:
+            sample["throttled_value"] = int(thr, 16)
+        except ValueError:
+            pass
+    sample["power"] = row.get("power_status") or ""
+    # A row is a real reading when the Pi answered: the status is "ok", or "No data for: ..." with
+    # at least one value. Everything else (timeouts, port closed) is a missed reading.
+    sample["ok"] = status == "ok" or (status.startswith("No data for") and
+                                      any(sample[k] is not None for k in ("ram_used", "temp", "volts")))
+    return sample
+
+
+def log_files(folder: Path) -> dict:
+    """{hostname: [paths]} for the CSV logs in folder; <name>.old.csv (the rolled file) comes first."""
+    found = {}
+    if not folder.is_dir():
+        return found
+    for path in sorted(folder.glob("*.csv")):
+        name = path.name[:-len(".old.csv")] if path.name.endswith(".old.csv") else path.stem
+        found.setdefault(name, []).append(path)
+    for paths in found.values():
+        paths.sort(key=lambda p: (not p.name.endswith(".old.csv"), p.name))
+    return found
+
+
+def load_log(paths) -> list:
+    """All samples of one Pi from its log file(s), oldest first. Unreadable rows are skipped."""
+    samples = []
+    for path in paths:
+        try:
+            with Path(path).open("r", encoding="utf-8", newline="", errors="replace") as handle:
+                for row in csv.DictReader(handle):
+                    sample = row_to_sample(row)
+                    if sample is not None:
+                        samples.append(sample)
+        except OSError:
+            continue
+    samples.sort(key=lambda s: s["dt"])
+    return samples

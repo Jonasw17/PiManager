@@ -71,7 +71,7 @@ Modules in `provisioning/`:
 | `tools_tab.py`, `folders.py`, `profile.py` | Files and packages page, folder listing, package lists |
 | `netconfig.py` | Hostname and static IP / DHCP changes |
 | `adopt.py`, `adopt_dialog.py`, `netscan.py`, `winssh.py` | Adding running Pis, network scan, diagnosis |
-| `metrics.py`, `monitor_tab.py` | Monitoring and CSV logging |
+| `metrics.py`, `monitor_tab.py`, `log_viewer.py`, `log_findings.py` | Monitoring, CSV logging, the log viewer and its findings |
 | `esp_tab.py`, `esp_help.py` | ESP32 boards page (flashing the ESP32 boards on the Pis) and its help window |
 | `camera_page.py`, `camera_settings.py` | RGB camera page (exposure in `~/camera_config.json`) and reading those settings from the Pis |
 | `ui.py`, `devices_page.py`, `detail_page.py` | Sidebar and shared widgets, Devices page, Pi detail page |
@@ -446,17 +446,43 @@ WSL distro on this PC. File: `provisioning/wslconfig.py`.
 - The **Monitor** page shows RAM, CPU temperature, core voltage and the Pi's own power status
   (under-voltage, throttling) per Pi. Tiles at the top show the hottest Pi, the average temperature, power problems and Pis that do
   not report. **Read all now** and **Read selected Pis** take a single reading and do not
-  write a file.
+  write a file. Select several rows with Ctrl-click or Shift-click (Ctrl+A for all); **Read selected Pis**
+  reads the rows selected in the table, or the Pis selected on the Devices page when no row is selected.
+  Columns size themselves to the window, and hovering over a cut-off cell shows its full text.
 - **Start logging** reads every Pi at the chosen interval (10 to 3600 seconds) and writes one CSV per Pi to
   `logs/metrics/<hostname>.csv` on this PC, one row per reading, also when a Pi does not answer. Files over
   5 MB are rolled to `<hostname>.old.csv`.
 - Temperatures from 70 C are shown in orange and from 80 C in red. Only worsening problems are written to the
   Activity page, so a long run does not flood it.
+- **View logs** opens the log viewer: every Pi with a log file in `logs/metrics/` is listed, and all of them are
+  selected when it opens, or only the rows selected on the Monitor page when you selected two or more
+  (Ctrl-click or Shift-click to pick a few, **Select all** or Ctrl+A to show all again). Drag the divider
+  between the chart and the lists to give either more room. A
+  chart shows temperature, RAM or core volt over the chosen period (last hour up to everything) with one
+  line per Pi; hover over it to read the values of every Pi at that moment, highest first, and to pick out the
+  line under the mouse. Up to eight Pis each get their own colour (eight colours checked for colour-blind
+  readers, in light and dark) with their name at the end of the line. With more than eight Pis the lines are
+  grey and you click a line to give that Pi a colour (up to eight; click again or **clear colours** to undo). Red marks below the chart are
+  readings where the Pi did not answer, orange marks are readings with a power problem right now. The
+  rolled `<hostname>.old.csv` is read too, and the window rereads changed files every 15 seconds, so a
+  running log shows up as it grows.
+- **Findings** points out what looks unusual in the selected Pis and period, in plain words, newest first,
+  with a count in red or orange at the top of the window: Pis that stopped answering (and whether they came
+  back rebooted), several Pis dropping out or reporting under-voltage at the same time (a shared power supply,
+  cable or switch), all Pis dropping out at once (network or this PC), Pis that never answered, power
+  problems right now and between two readings, reboots (the since-boot power flags cleared), 70 C and 80 C,
+  temperature spikes, RAM above 80 or 90 % or slowly climbing (a memory leak), a Pi that runs 8 C or more
+  hotter than the others, and holes in the log when the Monitor page was not logging. A single missed
+  reading is listed as information only. The findings are written out in full under a short summary of the
+  period (readings, temperature range, RAM, core volt). Click a finding to mark it on the chart, double-click
+  it to jump to its readings. **Readings** is the table of all rows, newest first, optionally
+  only problems and warnings. The rules are in `provisioning/log_findings.py`.
 - The Pi 4 has no sensor for the 5 V input, so the core voltage and the under-voltage flag are the available
   power indicators.
 - This is separate from the health logger in section 7a: the Monitor page logs on this PC over SSH, the
   health logger runs on each Pi and keeps logging when the PC or the network is gone.
-- Files: `provisioning/metrics.py`, `provisioning/monitor_tab.py`.
+- Files: `provisioning/metrics.py`, `provisioning/monitor_tab.py`, `provisioning/log_viewer.py`,
+  `provisioning/log_findings.py`.
 
 ## Troubleshooting
 

@@ -234,6 +234,8 @@ class ProvisionerApp(tk.Tk):
             under = self.winfo_containing(event.x_root, event.y_root)
             if isinstance(under, (ttk.Treeview, tk.Text, ttk.Combobox, ttk.Spinbox)):
                 return
+            if under is not None and under.winfo_toplevel() is not self:
+                return
             if under is not None and str(under).startswith(str(self.sidebar)):
                 return
             page = self.pages.get(self.current_page)
@@ -253,6 +255,7 @@ class ProvisionerApp(tk.Tk):
     def retheme(self):
         self.devices.retheme()
         self.activity.retheme()
+        self.monitor.retheme()
         set_badge(self.detail.badge, self.detail.badge.cget("text"), getattr(self.detail.badge, "kind", "unknown"))
 
     def _check_wslconfig(self):
