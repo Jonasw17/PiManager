@@ -1,0 +1,115 @@
+---
+# Writes RGB camera settings (libcamera controls) into ~/camera_config.json on every Pi, under
+# cameras.rpi_noir.controls, and restarts the camera client, which reads them only when it starts.
+# Only the controls passed in change: the rest of the file, and other controls, stay as they are.
+# A Pi that already has these values is left alone (no write, no restart).
+# Only a camera client that is running is restarted: starting a stopped one could run two clients
+# (rpi-21 has both service names).
+# Variables passed in by the app:
+#   rpi_controls   the controls to set, for example {"ExposureValue": -1.0}
+- name: Set the RGB camera settings on the Pis
+  hosts: raspberry_pis
+  become: true
+  gather_facts: false
+
+  vars:
+    rpi_controls: {}
+    camera_config: "/home/{{ ansible_user }}/camera_config.json"
+    # The camera client's service name differs per Pi
+    camera_services: [rpi-camera-client, rpi_client]
+
+  tasks:
+    - name: Check the settings
+      ansible.builtin.assert:
+        that:
+          - rpi_controls is mapping
+          - rpi_controls | length > 0
+          - "'ExposureValue' not in rpi_controls or (rpi_controls.ExposureValue is number
+             and rpi_controls.ExposureValue >= -8 and rpi_controls.ExposureValue <= 8)"
+        fail_msg: "Invalid camera settings: {{ rpi_controls }}"
+        quiet: true
+
+    - name: Read camera_config.json
+      ansible.builtin.slurp:
+        src: "{{ camera_config }}"
+      register: raw
+
+    - name: Parse camera_config.json
+      ansible.builtin.set_fact:
+        cam_cfg: "{{ raw.content | b64decode | from_json }}"
+
+    - name: Check that it has an RGB camera section
+      ansible.builtin.assert:
+        that:
+          - cam_cfg.cameras is defined
+          - cam_cfg.cameras.rpi_noir is defined
+        fail_msg: "{{ camera_config }} has no cameras.rpi_noir section"
+        quiet: true
+
+    - name: Work out the new controls
+      ansible.builtin.set_fact:
+        old_controls: "{{ cam_cfg.cameras.rpi_noir.controls | default({}, true) }}"
+        new_controls: "{{ cam_cfg.cameras.rpi_noir.controls | default({}, true) | combine(rpi_controls) }}"
+
+    # The key order of the file is kept; a dated backup of the old file is kept next to it.
+    - name: Write the new controls
+      when: new_controls != old_controls
+      ansible.builtin.copy:
+        dest: "{{ camera_config }}"
+        content: "{{ cam_cfg | combine({'cameras': {'rpi_noir': {'controls': new_controls}}}, recursive=True)
+                     | to_nice_json(indent=2, sort_keys=False) }}\n"
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: "0664"
+        backup: true
+      register: written
+
+    - name: Restart the camera client so it reads the new settings
+      when: written is changed
+      ansible.builtin.shell: |
+        for s in {{ camera_services | join(' ') }}; do
+          if systemctl is-active --quiet "$s"; then systemctl restart "$s" && echo "$s"; fi
+        done
+      args:
+        executable: /bin/bash
+      register: restarted
+      changed_when: restarted.stdout_lines | length > 0
+
+    # The client logs "[OK] RPi NOIR: vaste controls uit config: {...}" once the camera took them,
+    # or "[FAIL] RPi setup error: ..." when libcamera refused them.
+    - name: Wait until the camera has applied the settings
+      when: restarted is changed
+      ansible.builtin.shell: |
+        s={{ restarted.stdout_lines[0] | quote }}
+        since=$(systemctl show "$s" -p ActiveEnterTimestamp --value)
+        for i in $(seq 1 40); do
+          log=$(journalctl -u "$s" --since "$since" --no-pager -o cat 2>/dev/null)
+          ok=$(echo "$log" | grep -m1 "vaste controls")
+          [ -n "$ok" ] && { echo "OK ${ok#*: vaste controls uit config: }"; exit 0; }
+          bad=$(echo "$log" | grep -m1 -E "RPi setup error|Traceback")
+          [ -n "$bad" ] && { echo "FAIL ${bad#* - }"; exit 0; }
+          sleep 1
+        done
+        echo "TIMEOUT"
+      args:
+        executable: /bin/bash
+      register: applied
+      changed_when: false
+
+    - name: Report
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}:
+          {% if written is skipped %}already set ({{ new_controls }}), nothing changed
+          {% elif restarted is not changed %}saved {{ new_controls }} (was {{ old_controls }});
+          the camera client is not running, so the settings apply when it starts
+          {% elif applied.stdout.startswith('OK') %}saved {{ new_controls }} (was {{ old_controls }});
+          {{ restarted.stdout_lines[0] }} restarted, the camera applied {{ applied.stdout[3:] }}
+          {% else %}saved {{ new_controls }} (was {{ old_controls }}), {{ restarted.stdout_lines[0] }}
+          restarted, but {{ 'the camera did not confirm the settings within 40 s'
+          if applied.stdout == 'TIMEOUT' else 'the camera refused them: ' ~ applied.stdout[5:] }}{% endif %}
+
+    - name: Fail when the camera did not take the settings
+      when: applied is not skipped and not applied.stdout.startswith('OK')
+      ansible.builtin.fail:
+        msg: "The camera client on {{ inventory_hostname }} did not apply the new settings; see the report above"
