@@ -551,32 +551,49 @@ Notes:
 ## 16. RGB camera page
 
 The camera client on the Pis (`rpi_client.py`) reads `~/camera_config.json` when it starts. The libcamera
-controls of the RGB camera (RPi NoIR) are under `cameras.rpi_noir.controls`, for example
-`{"ExposureValue": -1.0}`. The **RGB camera** page changes the exposure there without editing JSON by hand.
+controls of the RGB camera (RPi NoIR) are under `cameras.rpi_noir.controls`. The **RGB camera** page changes
+them without editing JSON by hand. It has two modes:
 
-1. **Current settings on the Pis**: **Read from the selected Pis** shows per Pi the exposure, any other camera
-   controls in the file, and which camera client service is running. When all Pis have the same exposure, the
-   slider is set to it.
-2. **Exposure**: the slider (or the number box) sets the exposure value (EV) from -4 to +4 in steps of 0.1. The
-   camera keeps adjusting itself to the light (auto exposure); EV shifts the brightness it aims for. Each step of
-   1.0 halves (-1) or doubles (+1) the brightness.
-3. **Save**: shows the exact block that is written. **Save and send to the selected Pis** runs
-   `remote/camera_settings.yml`, which on every Pi:
-   - changes only `ExposureValue`. The rest of the file and other controls stay as they are, in the same order.
-     The old file is kept next to it as `camera_config.json.<number>.<date>@<time>~`.
-   - restarts the camera client (`rpi-camera-client`, or `rpi_client` on some Pis) so it loads the new value.
+- **Fixed** (the setting on all Pis since 18 Dec 2026): auto exposure and auto white balance are off, and every
+  camera uses the same exposure time, gain and colour gains:
+  `{"AeEnable": false, "ExposureTime": 40000, "AnalogueGain": 5.0, "AwbEnable": false, "ColourGains": [0.82, 2.0]}`.
+  The same surface then looks the same in every camera. With auto exposure, cameras that see more bright floor
+  came out up to 3x darker than cameras that see more curtain, and a person filling the frame changed it again.
+  The brightness no longer follows the light, so set it again when the lamps change.
+- **Auto**: every camera measures the light itself; `ExposureValue` (EV) shifts the brightness it aims for.
+  EV does nothing while auto exposure is off.
+
+1. **Current settings on the Pis**: **Read from the selected Pis** shows per Pi the mode and exposure, the white
+   balance, any other camera controls in the file, and which camera client service is running. When all Pis
+   have the same settings, the page is set to them.
+2. **Exposure**: pick the mode, then the brightness with the slider or the number box, in steps of 0.1. Each
+   step of 1.0 halves (-1) or doubles (+1) the brightness.
+   - Fixed: from -4 to +1 stops. 0 = 40 ms x gain 5.0. The exposure time stays at 40 ms (the camera runs at
+     47 ms a frame, and a longer time blurs people who move) and only the gain changes, from 1.0 at -2.3 to 10.0
+     at +1. Darker than -2.3 shortens the time. The line under the slider shows the time and gain. Lower it when
+     shoulders, chest or other skin come out white. The white balance boxes set the red and blue colour gains
+     (default 0.82 / 2.0, the median of what auto white balance chose).
+   - Auto: EV from -4 to +4.
+3. **Save**: shows the exact block that is written, and which controls of the other mode are removed.
+   **Save and send to the selected Pis** runs `remote/camera_settings.yml`, which on every Pi:
+   - checks the values (EV -8..8, exposure time 100..100000 us, gain 1..16, colour gains 0.1..8, true/false for
+     `AeEnable`/`AwbEnable`).
+   - sets these controls and removes the ones of the other mode. The rest of the file and other controls stay
+     as they are, in the same order. The old file is kept next to it as `camera_config.json.<number>.<date>@<time>~`.
+   - restarts the camera client (`rpi-camera-client`, or `rpi_client` on some Pis) so it loads the new values.
      This stops a capture or livestream for a few seconds. Only a client that is running is restarted, so
      nothing starts a second client.
-   - waits until the client logs that the camera took the value (`vaste controls uit config`). The Pi fails in
-     the Activity page when the camera refused the value or did not confirm it within 40 seconds.
+   - waits until the client logs that the camera took the values (`vaste controls uit config`). The Pi fails in
+     the Activity page when the camera refused them or did not confirm them within 40 seconds.
 
-   A Pi that already has the value is left alone: nothing is written and nothing is restarted.
+   A Pi that already has these values is left alone: nothing is written and nothing is restarted.
 
-- Files: `provisioning/camera_page.py`, `provisioning/camera_settings.py` (reading), `remote/camera_settings.yml`.
-- Command line equivalent:
-  `cd remote && ansible-playbook -i ../generated/inventory.ini camera_settings.yml --limit pi-01 -e '{"rpi_controls": {"ExposureValue": -1.0}}'`
-- Undo: set the old value with the page, or copy the dated backup back over `camera_config.json` and restart
-  the camera client.
+- Files: `provisioning/camera_page.py`, `provisioning/camera_settings.py` (reading, and the stops to
+  time/gain conversion), `remote/camera_settings.yml`.
+- Command line equivalent (fixed, 1 stop darker):
+  `cd remote && ansible-playbook -i ../generated/inventory.ini camera_settings.yml --limit pi-01 -e '{"rpi_controls": {"AeEnable": false, "ExposureTime": 40000, "AnalogueGain": 2.5, "AwbEnable": false, "ColourGains": [0.82, 2.0]}, "rpi_remove_controls": ["ExposureValue"]}'`
+- Undo: set the old values with the page, or copy the dated backup back over `camera_config.json` and restart
+  the camera client. The settings from before the fixed exposure are in `~/camera_config.json.bak-before-fixed-exposure`.
 
 ## 17. Possible next implementation steps if I got time
 
