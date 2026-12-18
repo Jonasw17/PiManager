@@ -35,8 +35,19 @@ for %%P in ("%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" "%ProgramFiles%\Inno Set
     if exist %%P set ISCC=%%P
 )
 if defined ISCC (
-    %ISCC% /Q packaging\installer.iss || goto :error
-    echo Built: installer in dist\
+    rem Compile into build\installer first and move the finished file into dist\ afterwards. Started while
+    rem Inno Setup is still writing it, a half-written setup locks the file, the rest is never written and
+    rem the setup then says "The setup files are corrupted".
+    rmdir /s /q build\installer 2>nul
+    %ISCC% /Q /O"build\installer" packaging\installer.iss || goto :error
+    for %%F in (build\installer\*.exe) do (
+        move /y "%%F" dist\ >nul || (
+            echo Could not replace dist\%%~nxF. Close the setup if it is still open, then run build.bat again.
+            goto :error
+        )
+        echo Built: dist\%%~nxF
+    )
+    rmdir /s /q build 2>nul
 ) else (
     echo Inno Setup 6 not found: skipped the installer. Install it with: winget install JRSoftware.InnoSetup
 )
